@@ -28,6 +28,7 @@ foreach(v CMAKE_SHARED_LINKER_FLAGS CMAKE_SHARED_LINKER_FLAGS_RELEASE CMAKE_EXE_
     string(REPLACE "--fix-cortex-a53-843419" "" ${v} "${${v}}")
   endif()
 endforeach()
+add_link_options("-Wl,-z,max-page-size=16384")
 
 add_subdirectory(${AC_ROOT}/gfx/dxvk9 dxvk9)
 add_library(ac_d3d9 STATIC ${AC_ROOT}/gfx/d3d9/d3d9_bridge.cpp ${AC_ROOT}/gfx/d3d9/d3d9_glue.cpp)

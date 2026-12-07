@@ -22,7 +22,14 @@
     <string name="setting_line">"%1$s :  %2$s"</string>
     <string name="set_lang">"Langue"</string>
     <string name="set_driver">"Pilote Vulkan"</string>
-    <string name="set_driver_vals">"Auto (Turnip)|Turnip|Système"</string>
+    <string name="set_driver_vals">"Auto|Turnip intégré|Système"</string>
+    <string name="drv_custom">"Personnalisé (%1$s)"</string>
+    <string name="btn_import_driver">"IMPORTER PILOTE VULKAN (.ZIP / .SO)"</string>
+    <string name="btn_remove_driver">"SUPPRIMER PILOTE PERSONNALISÉ (%1$s)"</string>
+    <string name="drv_imported">"Pilote Vulkan personnalisé importé : %1$s"</string>
+    <string name="drv_removed">"Pilote Vulkan personnalisé supprimé (réinitialisé sur Auto)."</string>
+    <string name="drv_import_failed">"Échec de l\'importation du pilote : %1$s"</string>
+    <string name="drv_import_no_so">"Aucun pilote Vulkan .so ARM64 valide trouvé dans la sélection."</string>
     <string name="set_fps">"Images par seconde"</string>
     <string name="set_fps_vals">"30 fps (recommandé, comme l\'original)|60 fps (varie dans les foules)"</string>
     <string name="set_touch">"Commandes tactiles"</string>

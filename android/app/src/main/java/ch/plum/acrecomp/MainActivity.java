@@ -74,7 +74,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private Launcher launcher;
     private SharedPreferences prefs;
     private volatile GameImporter importer;
-    static final int REQ_TREE = 11, REQ_ZIP = 12;
+    static final int REQ_TREE = 11, REQ_ZIP = 12, REQ_DRIVER = 13;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private static boolean started;      // the game runs once per process, whatever happens to the activity
     private boolean surfaceReady, startPending, overlayPinned, resumed;
@@ -240,10 +240,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 long bytes = dir.isDirectory() ? dirSize(dir) : 0;
                 return bytes > 0 ? String.format(java.util.Locale.US, "%.1f MB", bytes / 1e6) : "";
             }
+            @Override public void importDriver() { pickDriver(); }
+            @Override public void removeDriver(String id) {
+                VulkanDriverManager.remove(MainActivity.this, id);
+                prefs.edit().putString("driver", "auto").apply();
+                launcher.setStatusNotice(S.t(R.string.drv_removed));
+            }
             @Override public void copyLog() {
-                String tail = readLogTail100(new File(userDir(), "acrecomp.log"));
+                String text = buildCopyLog(new File(userDir(), "acrecomp.log"));
                 android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("ACRecomp log", tail));
+                if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("ACRecomp log", text));
                 launcher.setStatusNotice(S.t(R.string.log_copied));
             }
             @Override public void quit() { finishAndRemoveTask(); android.os.Process.killProcess(android.os.Process.myPid()); }
@@ -458,8 +464,34 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         i.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "application/zip", "application/x-zip-compressed", "application/octet-stream" });
         try { startActivityForResult(i, REQ_ZIP); } catch (Exception e) { launcher.importFinished(false, S.f(R.string.no_picker, e.getMessage())); }
     }
+    void pickDriver() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        try { startActivityForResult(i, REQ_DRIVER); } catch (Exception e) { launcher.setStatusNotice(S.f(R.string.no_picker, e.getMessage())); }
+    }
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == REQ_DRIVER) {
+            if (res != RESULT_OK || data == null || data.getData() == null) { launcher.showSettings(); return; }
+            Uri uri = data.getData();
+            new Thread(() -> {
+                try {
+                    VulkanDriverManager.CustomDriver drv = VulkanDriverManager.importUri(MainActivity.this, uri);
+                    prefs.edit().putString("driver", "custom:" + drv.id).apply();
+                    ui.post(() -> {
+                        launcher.setStatusNotice(S.f(R.string.drv_imported, drv.name));
+                        launcher.showSettings();
+                    });
+                } catch (Exception e) {
+                    ui.post(() -> {
+                        launcher.setStatusNotice(S.f(R.string.drv_import_failed, String.valueOf(e.getMessage())));
+                        launcher.showSettings();
+                    });
+                }
+            }, "drv-import").start();
+            return;
+        }
         if (res != RESULT_OK || data == null || data.getData() == null) { launcher.showImport(); return; }
         Uri uri = data.getData();
         long zipSize = -1;
@@ -529,7 +561,22 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         requestRefreshRate(surfaceHolderSurface());
         if (thermalCapFps > 0) nativeSetMaxFps(thermalCapFps);
         if (!envs.contains(";AC_LANGUAGE=")) nativeSetEnv("AC_LANGUAGE", Launcher.get(prefs, "lang"));
-        if (!envs.contains(";AC_VK_DRIVER=")) nativeSetEnv("AC_VK_DRIVER", Launcher.get(prefs, "driver"));
+        if (!envs.contains(";AC_VK_DRIVER=") && !envs.contains(";AC_VK_DRIVER_DIR=")) {
+            VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, prefs);
+            if (cd != null) {
+                nativeSetEnv("AC_VK_DRIVER", "custom");
+                nativeSetEnv("AC_VK_DRIVER_DIR", cd.dirPath);
+                nativeSetEnv("AC_VK_DRIVER_LIB", cd.libName);
+                nativeSetEnv("AC_VK_DRIVER_NAME", cd.name);
+            } else {
+                String mode = Launcher.get(prefs, "driver");
+                if (mode.startsWith("custom:")) mode = "auto";
+                nativeSetEnv("AC_VK_DRIVER", mode);
+                nativeSetEnv("AC_VK_DRIVER_DIR", "");
+                nativeSetEnv("AC_VK_DRIVER_LIB", "");
+                nativeSetEnv("AC_VK_DRIVER_NAME", "");
+            }
+        }
         File user = userDir();
         File temp = new File(getCacheDir(), "temp");
         user.mkdirs(); temp.mkdirs();
@@ -563,24 +610,64 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }, 300);
     }
 
-    /** OOM-safe reader for the last 100 lines of acrecomp.log (at most 32 KiB). */
-    static String readLogTail100(File f) {
-        if (!f.isFile()) return "(no log yet)";
+    private String readSmallText(File f) {
+        if (!f.isFile()) return "";
+        try (java.io.FileInputStream fis = new java.io.FileInputStream(f)) {
+            byte[] b = new byte[(int) Math.min(f.length(), 4096)];
+            int n = fis.read(b);
+            return n > 0 ? new String(b, 0, n, java.nio.charset.StandardCharsets.UTF_8).trim() : "";
+        } catch (Exception e) { return ""; }
+    }
+
+    /** Diagnostic header (6 lines) + filtered tail of acrecomp.log (up to 128 KiB). */
+    String buildCopyLog(File f) {
+        String ver = "?", vc = "?";
+        try {
+            android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            ver = pi.versionName;
+            vc = String.valueOf(pi.getLongVersionCode());
+        } catch (Exception ignored) { }
+        StringBuilder sb = new StringBuilder();
+        sb.append("=== Assassin's Creed Android Diagnostic Header ===\n");
+        sb.append("App: v").append(ver).append(" (code ").append(vc)
+          .append(nativeIsLazyJit() ? ", Lazy JIT acjit-v5" : ", AOT").append(")\n");
+        sb.append("Device: ").append(android.os.Build.MANUFACTURER).append(' ').append(android.os.Build.MODEL)
+          .append(" (Android ").append(android.os.Build.VERSION.RELEASE)
+          .append(" / API ").append(android.os.Build.VERSION.SDK_INT).append(")\n");
+        sb.append("Settings: fps=").append(Launcher.get(prefs, "fps"))
+          .append(" lang=").append(Launcher.get(prefs, "lang"))
+          .append(" touch=").append(Launcher.get(prefs, "touch"))
+          .append(" driver=").append(Launcher.get(prefs, "driver")).append('\n');
+        VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, prefs);
+        if (cd != null) {
+            sb.append("Custom Vulkan Driver: ").append(cd.name).append(" (")
+              .append(cd.dirPath).append('/').append(cd.libName).append(")\n");
+        }
+        String lastDiag = readSmallText(new File(userDir(), "last_diag.txt"));
+        if (!lastDiag.isEmpty()) sb.append(lastDiag).append('\n');
+        sb.append("GameDir: ").append(gameDir().getAbsolutePath()).append('\n');
+        sb.append("==================================================\n");
+        if (!f.isFile()) { sb.append("(no log yet)\n"); return sb.toString(); }
         try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "r")) {
             long len = raf.length();
-            int cap = (int) Math.min(len, 32768L);
+            int cap = (int) Math.min(len, 131072L);
             raf.seek(len - cap);
             byte[] buf = new byte[cap];
             raf.readFully(buf);
             String text = new String(buf, java.nio.charset.StandardCharsets.UTF_8);
             String[] lines = text.split("\n");
-            int start = Math.max(0, lines.length - 100);
-            StringBuilder sb = new StringBuilder();
-            for (int i = start; i < lines.length; i++) sb.append(lines[i]).append('\n');
-            return sb.toString();
+            int start = Math.max(0, lines.length - 250);
+            int skipped = 0;
+            for (int i = start; i < lines.length; i++) {
+                String l = lines[i];
+                if (l.contains("DeleteCriticalSection") || l.contains("VirtualFree")) { skipped++; continue; }
+                sb.append(l).append('\n');
+            }
+            if (skipped > 0) sb.append("[copy-log] filtered ").append(skipped).append(" teardown lines\n");
         } catch (Exception e) {
-            return "Log read error: " + e.getMessage();
+            sb.append("Log read error: ").append(e.getMessage()).append('\n');
         }
+        return sb.toString();
     }
 
     // ---- input: gamepad -> XInput controller 0, keyboard -> Windows keys ----------

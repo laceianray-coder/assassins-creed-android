@@ -30,7 +30,14 @@
     <string name="setting_line">"%1$s:  %2$s"</string>
     <string name="set_lang">"Language"</string>
     <string name="set_driver">"Vulkan driver"</string>
-    <string name="set_driver_vals">"Auto (Turnip)|Turnip|System"</string>
+    <string name="set_driver_vals">"Auto|Bundled Turnip|System"</string>
+    <string name="drv_custom">"Custom (%1$s)"</string>
+    <string name="btn_import_driver">"IMPORT VULKAN DRIVER (.ZIP / .SO)"</string>
+    <string name="btn_remove_driver">"REMOVE CUSTOM DRIVER (%1$s)"</string>
+    <string name="drv_imported">"Custom Vulkan driver imported: %1$s"</string>
+    <string name="drv_removed">"Custom Vulkan driver removed (reset to Auto)."</string>
+    <string name="drv_import_failed">"Driver import failed: %1$s"</string>
+    <string name="drv_import_no_so">"No valid ARM64 Vulkan .so driver found in selection."</string>
     <string name="set_fps">"Frame rate"</string>
     <string name="set_fps_vals">"30 fps (recommended, like the original)|60 fps (fluctuates in crowds)"</string>
     <string name="set_touch">"Touch controls"</string>

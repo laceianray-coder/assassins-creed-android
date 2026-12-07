@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.5-lazy — 2026-12-07
+- **Custom Vulkan Driver Support (`VulkanDriverManager.java`, `Launcher.java`, `MainActivity.java`, `vk_driver.cpp`)**:
+  - Added Android SAF import in **Settings** (`IMPORT VULKAN DRIVER (.ZIP / .SO)`) supporting standard Adrenotools `.zip` packages (`meta.json` with `name` + `libraryName` and `.so`) as well as raw ARM64 ELF `.so` files, extracted into app-private `filesDir/drivers/<id>/`.
+  - Extended Vulkan driver selector to cycle `Auto | Bundled Turnip | System | Custom (<DriverName>)`, with one-tap removal (`REMOVE CUSTOM DRIVER`) resetting cleanly to `Auto`.
+  - Native loader loads custom drivers via `libadrenotools` (`ADRENOTOOLS_DRIVER_CUSTOM`, with `dlopen` secondary fallback) and falls back cleanly to System Vulkan on load/adapter failure without crashing.
+- **Diagnostics, Localization & 16-KiB Packaging (`jni_main.c`, `strings.xml`, `CMakeLists.txt`, `build_lazy_all.sh`)**:
+  - Upgraded **Copy Log** to prepend a 6-line diagnostic header (APK/JIT version, device/Android, settings, active GPU + Vulkan driver name/path from `last_diag.txt`, GameDir) and filter repetitive teardown spam (`DeleteCriticalSection`/`VirtualFree`).
+  - Localized all new driver UI & error strings across all 5 languages (`EN / DE / FR / IT / ES`).
+  - Enforced 16-KiB ELF `PT_LOAD` alignment across all native libraries (including `libadrenotools` hooks) plus `zipalign -f -P 16 4` and v2+v3 signing (`--v4-signing-enabled false`).
+
 ## 0.5.4-lazy — 2026-12-07
 - **Fixed bottom-edge vertical UV streaking and diagonal bottom-right corner cutout on 16:10 / non-16:9 displays (`gfx/d3d9/d3d9_bridge.cpp`)**:
   - `drawQuadAsTriangle()` (the single-triangle workaround for Adreno 830 checkerboard flicker) previously rewrote **every** `DrawPrimitiveUP` triangle-strip quad into an oversized triangle, assuming viewport clipping would match the quad bounds. On 16:10 displays (e.g. Galaxy Tab S8 Ultra `2960×1848`, iPlay 60 `1920×1200`), AC1 renders its 16:9 frame as a letterboxed sub-rectangle (`y = 92..1756`), so the oversized triangle spilled into the bottom letterbox bar with UV clamp-to-edge vertical streaks and a diagonal black cutout at the bottom-right corner.

@@ -65,6 +65,7 @@ static void fatal_hold(const char *why) {
 }
 
 extern const char *acGetVulkanDriverSummary(void);
+extern const char *acGetDetectedGpu(void);
 static unsigned long g_ram_mb;
 static int g_dxvk_vram_mb;
 static void *boot(void *arg) {
@@ -72,9 +73,19 @@ static void *boot(void *arg) {
     tm_path_set_roots(g_paths[1], g_paths[2], g_paths[3]);
     char lp[1100]; snprintf(lp, sizeof lp, "%s/acrecomp.log", g_paths[2]);
     g_logfile = fopen(lp, "w");
+    TM_INFO("GPU: %s", acGetDetectedGpu());
     TM_INFO("%s", acGetVulkanDriverSummary());
     TM_INFO("device RAM: %lu MB (DXVK maxAvailableMemory=%d MB, lowRamMode=%s)",
             g_ram_mb, g_dxvk_vram_mb, (g_ram_mb > 0 && g_ram_mb <= 6656) ? "on" : "off");
+    {
+        char dp[1100]; snprintf(dp, sizeof dp, "%s/last_diag.txt", g_paths[2]);
+        FILE *df = fopen(dp, "w");
+        if (df) {
+            fprintf(df, "GPU: %s\n%s\nDevice RAM: %lu MB (DXVK maxAvailableMemory=%d MB)\n",
+                    acGetDetectedGpu(), acGetVulkanDriverSummary(), g_ram_mb, g_dxvk_vram_mb);
+            fclose(df);
+        }
+    }
     int r = tm_run(g_paths[0]);
     tm_status("Guest entry returned %d", r);
     return NULL;

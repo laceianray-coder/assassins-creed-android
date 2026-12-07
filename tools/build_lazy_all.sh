@@ -70,7 +70,21 @@ rm -rf android/app/build/outputs/apk android/app/build/intermediates/apk android
 (cd android && sh ./gradlew --no-daemon -q assembleDebug)
 VER=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' android/app/build.gradle.kts)
 APK="out/AssassinsCreed-Android-$VER-lazy.apk"
-cp android/app/build/outputs/apk/debug/app-debug.apk "$APK"
+BUILD_TOOLS="$SDK/build-tools/35.0.0"
+RAW_APK="android/app/build/outputs/apk/debug/app-debug.apk"
+ALIGNED_APK="work/aligned-$VER-lazy.apk"
+"$BUILD_TOOLS/zipalign" -f -P 16 4 "$RAW_APK" "$ALIGNED_APK"
+"$BUILD_TOOLS/apksigner" sign \
+  --ks "$ANDROID_USER_HOME/debug.keystore" \
+  --ks-pass pass:android \
+  --ks-key-alias androiddebugkey \
+  --key-pass pass:android \
+  --v2-signing-enabled true \
+  --v3-signing-enabled true \
+  --v4-signing-enabled false \
+  --out "$APK" "$ALIGNED_APK"
+rm -f "$ALIGNED_APK" "$APK.idsig"
+"$BUILD_TOOLS/apksigner" verify --verbose "$APK"
 (cd out && sha256sum "$(basename "$APK")" > SHA256SUMS.txt)
 
 # Verify zero lifted game functions or game assets exist in the clean-room APK.

@@ -28,7 +28,14 @@
     <string name="setting_line">"%1$s:  %2$s"</string>
     <string name="set_lang">"Sprache"</string>
     <string name="set_driver">"Vulkan-Treiber"</string>
-    <string name="set_driver_vals">"Auto (Turnip)|Turnip|System"</string>
+    <string name="set_driver_vals">"Auto|Mitgeliefertes Turnip|System"</string>
+    <string name="drv_custom">"Benutzerdefiniert (%1$s)"</string>
+    <string name="btn_import_driver">"VULKAN-TREIBER IMPORTIEREN (.ZIP / .SO)"</string>
+    <string name="btn_remove_driver">"BENUTZERDEF. TREIBER ENTFERNEN (%1$s)"</string>
+    <string name="drv_imported">"Benutzerdefinierter Vulkan-Treiber importiert: %1$s"</string>
+    <string name="drv_removed">"Benutzerdefinierter Vulkan-Treiber entfernt (zurück auf Auto)."</string>
+    <string name="drv_import_failed">"Treiber-Import fehlgeschlagen: %1$s"</string>
+    <string name="drv_import_no_so">"Kein gültiger ARM64-Vulkan-.so-Treiber in der Auswahl gefunden."</string>
     <string name="set_fps">"Bildrate"</string>
     <string name="set_fps_vals">"30 fps (empfohlen, wie das Original)|60 fps (schwankt in Menschenmengen)"</string>
     <string name="set_touch">"Touch-Steuerung"</string>

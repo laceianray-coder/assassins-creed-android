@@ -22,7 +22,14 @@
     <string name="setting_line">"%1$s:  %2$s"</string>
     <string name="set_lang">"Lingua"</string>
     <string name="set_driver">"Driver Vulkan"</string>
-    <string name="set_driver_vals">"Auto (Turnip)|Turnip|Sistema"</string>
+    <string name="set_driver_vals">"Auto|Turnip integrato|Sistema"</string>
+    <string name="drv_custom">"Personalizzato (%1$s)"</string>
+    <string name="btn_import_driver">"IMPORTA DRIVER VULKAN (.ZIP / .SO)"</string>
+    <string name="btn_remove_driver">"RIMUOVI DRIVER PERSONALIZZATO (%1$s)"</string>
+    <string name="drv_imported">"Driver Vulkan personalizzato importato: %1$s"</string>
+    <string name="drv_removed">"Driver Vulkan personalizzato rimosso (ripristinato su Auto)."</string>
+    <string name="drv_import_failed">"Importazione driver non riuscita: %1$s"</string>
+    <string name="drv_import_no_so">"Nessun driver Vulkan .so ARM64 valido trovato nella selezione."</string>
     <string name="set_fps">"Fotogrammi al secondo"</string>
     <string name="set_fps_vals">"30 fps (consigliato, come l\'originale)|60 fps (varia nella folla)"</string>
     <string name="set_touch">"Comandi touch"</string>

@@ -33,6 +33,8 @@ final class Launcher {
         void onLanguageChanged(String lang);
         void clearJitCache();
         String jitCacheInfo();
+        void importDriver();
+        void removeDriver(String id);
         void copyLog();
         void quit();
     }
@@ -256,6 +258,48 @@ final class Launcher {
         for (int idx = 0; idx < SETTING_KEYS.length; idx++) {
             final String key = SETTING_KEYS[idx];
             final int labelRes = SETTING_LABELS[idx];
+            if (key.equals("driver")) {
+                final java.util.List<VulkanDriverManager.CustomDriver> customList = VulkanDriverManager.list(a);
+                final java.util.List<String> vals = new java.util.ArrayList<>();
+                final java.util.List<String> labels = new java.util.ArrayList<>();
+                String[] baseVals = SETTING_VALS[idx].split("\\|");
+                String[] baseLabels = S.list(SETTING_VAL_LABELS[idx]);
+                for (int k = 0; k < baseVals.length; k++) {
+                    vals.add(baseVals[k]);
+                    labels.add(k < baseLabels.length ? baseLabels[k] : baseVals[k]);
+                }
+                for (VulkanDriverManager.CustomDriver cd : customList) {
+                    vals.add("custom:" + cd.id);
+                    labels.add(S.f(R.string.drv_custom, cd.name));
+                }
+                TextView b = (TextView) button("", false, null);
+                Runnable refresh = () -> {
+                    String cur = get(prefs, key);
+                    int i = vals.indexOf(cur);
+                    if (i < 0) i = 0;
+                    b.setText(S.f(R.string.setting_line, S.t(labelRes), labels.get(i)));
+                };
+                refresh.run();
+                b.setOnClickListener(x -> {
+                    String cur = get(prefs, key);
+                    int i = vals.indexOf(cur);
+                    if (i < 0) i = 0;
+                    String next = vals.get((i + 1) % vals.size());
+                    prefs.edit().putString(key, next).apply();
+                    showSettings();
+                });
+                panel.addView(b);
+                if (first == null) first = b;
+                panel.addView(button(S.t(R.string.btn_import_driver), false, x -> act.importDriver()));
+                VulkanDriverManager.CustomDriver sel = VulkanDriverManager.findSelected(a, prefs);
+                if (sel != null) {
+                    panel.addView(button(S.f(R.string.btn_remove_driver, sel.name), false, x -> {
+                        act.removeDriver(sel.id);
+                        showSettings();
+                    }));
+                }
+                continue;
+            }
             final String[] vals = SETTING_VALS[idx].split("\\|");
             final String[] labels = SETTING_VAL_LABELS[idx] == 0 ? LANG_NAMES : S.list(SETTING_VAL_LABELS[idx]);
             TextView b = (TextView) button("", false, null);
