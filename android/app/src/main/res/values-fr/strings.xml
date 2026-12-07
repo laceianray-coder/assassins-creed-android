@@ -57,6 +57,9 @@
     <string name="btn_clear_jit">"VIDER LE CACHE JIT"</string>
     <string name="btn_clear_jit_size">"VIDER LE CACHE JIT (%1$s)"</string>
     <string name="btn_copy_log">"COPIER LE JOURNAL (100 LIGNES)"</string>
+    <string name="btn_export_log">"EXPORTER LE JOURNAL (GITHUB)"</string>
     <string name="jit_cleared">"Cache JIT vidé (%1$d fichier(s) supprimé(s))."</string>
     <string name="log_copied">"100 dernières lignes copiées dans le presse-papiers."</string>
+    <string name="log_exported">"Journal exporté pour GitHub (%1$d Ko)."</string>
+    <string name="log_export_failed">"Échec de l\'exportation du journal : %1$s"</string>
 </resources>

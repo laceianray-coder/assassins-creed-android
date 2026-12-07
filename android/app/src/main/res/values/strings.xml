@@ -7,8 +7,11 @@
     <string name="btn_clear_jit">"CLEAR JIT CACHE"</string>
     <string name="btn_clear_jit_size">"CLEAR JIT CACHE (%1$s)"</string>
     <string name="btn_copy_log">"COPY LOG (100 LINES)"</string>
+    <string name="btn_export_log">"EXPORT LOG (GITHUB)"</string>
     <string name="jit_cleared">"JIT cache cleared (%1$d file(s) removed)."</string>
     <string name="log_copied">"Last 100 log lines copied to clipboard."</string>
+    <string name="log_exported">"Log exported for GitHub (%1$d KB)."</string>
+    <string name="log_export_failed">"Log export failed: %1$s"</string>
     <string name="version">"Version %1$s"</string>
     <string name="status_ready">"Game data ready"</string>
     <string name="status_none">"No game data"</string>

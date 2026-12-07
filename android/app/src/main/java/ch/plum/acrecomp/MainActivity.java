@@ -74,7 +74,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private Launcher launcher;
     private SharedPreferences prefs;
     private volatile GameImporter importer;
-    static final int REQ_TREE = 11, REQ_ZIP = 12, REQ_DRIVER = 13;
+    static final int REQ_TREE = 11, REQ_ZIP = 12, REQ_DRIVER = 13, REQ_EXPORT_LOG = 14;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private static boolean started;      // the game runs once per process, whatever happens to the activity
     private boolean surfaceReady, startPending, overlayPinned, resumed;
@@ -252,6 +252,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("ACRecomp log", text));
                 launcher.setStatusNotice(S.t(R.string.log_copied));
             }
+            @Override public void exportLog() { exportLogForGithub(); }
             @Override public void quit() { finishAndRemoveTask(); android.os.Process.killProcess(android.os.Process.myPid()); }
         });
         frame.addView(launcher.root, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -470,8 +471,41 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         i.setType("*/*");
         try { startActivityForResult(i, REQ_DRIVER); } catch (Exception e) { launcher.setStatusNotice(S.f(R.string.no_picker, e.getMessage())); }
     }
+    void exportLogForGithub() {
+        String ts = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(new java.util.Date());
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("text/plain");
+        i.putExtra(Intent.EXTRA_TITLE, "ac1-log-" + ts + ".txt");
+        try { startActivityForResult(i, REQ_EXPORT_LOG); } catch (Exception e) { launcher.setStatusNotice(S.f(R.string.no_picker, e.getMessage())); }
+    }
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == REQ_EXPORT_LOG) {
+            if (res != RESULT_OK || data == null || data.getData() == null) { launcher.showSettings(); return; }
+            Uri uri = data.getData();
+            new Thread(() -> {
+                try {
+                    byte[] payload = buildExportLog().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    try (java.io.OutputStream os = getContentResolver().openOutputStream(uri, "wt")) {
+                        if (os == null) throw new java.io.IOException("openOutputStream returned null");
+                        os.write(payload);
+                        os.flush();
+                    }
+                    int kb = Math.max(1, (payload.length + 1023) / 1024);
+                    ui.post(() -> {
+                        launcher.setStatusNotice(S.f(R.string.log_exported, kb));
+                        launcher.showSettings();
+                    });
+                } catch (Exception e) {
+                    ui.post(() -> {
+                        launcher.setStatusNotice(S.f(R.string.log_export_failed, String.valueOf(e.getMessage())));
+                        launcher.showSettings();
+                    });
+                }
+            }, "log-export").start();
+            return;
+        }
         if (req == REQ_DRIVER) {
             if (res != RESULT_OK || data == null || data.getData() == null) { launcher.showSettings(); return; }
             Uri uri = data.getData();
@@ -619,21 +653,23 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         } catch (Exception e) { return ""; }
     }
 
-    /** Diagnostic header (6 lines) + filtered tail of acrecomp.log (up to 128 KiB). */
-    String buildCopyLog(File f) {
+    private void appendDiagnosticHeader(StringBuilder sb) {
         String ver = "?", vc = "?";
         try {
             android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
             ver = pi.versionName;
             vc = String.valueOf(pi.getLongVersionCode());
         } catch (Exception ignored) { }
-        StringBuilder sb = new StringBuilder();
         sb.append("=== Assassin's Creed Android Diagnostic Header ===\n");
         sb.append("App: v").append(ver).append(" (code ").append(vc)
           .append(nativeIsLazyJit() ? ", Lazy JIT acjit-v5" : ", AOT").append(")\n");
         sb.append("Device: ").append(android.os.Build.MANUFACTURER).append(' ').append(android.os.Build.MODEL)
           .append(" (Android ").append(android.os.Build.VERSION.RELEASE)
-          .append(" / API ").append(android.os.Build.VERSION.SDK_INT).append(")\n");
+          .append(" / API ").append(android.os.Build.VERSION.SDK_INT);
+        if (android.os.Build.VERSION.SDK_INT >= 31 && android.os.Build.SOC_MODEL != null && !android.os.Build.SOC_MODEL.isEmpty()) {
+            sb.append(" / SoC ").append(android.os.Build.SOC_MODEL);
+        }
+        sb.append(")\n");
         sb.append("Settings: fps=").append(Launcher.get(prefs, "fps"))
           .append(" lang=").append(Launcher.get(prefs, "lang"))
           .append(" touch=").append(Launcher.get(prefs, "touch"))
@@ -644,28 +680,96 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
               .append(cd.dirPath).append('/').append(cd.libName).append(")\n");
         }
         String lastDiag = readSmallText(new File(userDir(), "last_diag.txt"));
-        if (!lastDiag.isEmpty()) sb.append(lastDiag).append('\n');
+        if (!lastDiag.isEmpty()) {
+            sb.append(lastDiag).append('\n');
+        } else {
+            String gpuModel = readSmallText(new File("/sys/class/kgsl/kgsl-3d0/gpu_model"));
+            if (!gpuModel.isEmpty()) sb.append("GPU: ").append(gpuModel).append('\n');
+        }
         sb.append("GameDir: ").append(gameDir().getAbsolutePath()).append('\n');
         sb.append("==================================================\n");
-        if (!f.isFile()) { sb.append("(no log yet)\n"); return sb.toString(); }
+    }
+
+    private void appendTailFiltered(StringBuilder sb, File f, long maxBytes, int maxLines, String tag) {
+        if (!f.isFile()) { sb.append("(not present)\n"); return; }
+        long len = f.length();
+        if (len <= 0L) { sb.append("(empty)\n"); return; }
         try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "r")) {
-            long len = raf.length();
-            int cap = (int) Math.min(len, 131072L);
-            raf.seek(len - cap);
+            int cap = (int) Math.min(len, maxBytes);
+            if (len > cap) {
+                raf.seek(len - cap);
+                sb.append("[").append(tag).append("] truncated first ").append((len - cap) / 1024L).append(" KB of ").append(f.getName()).append('\n');
+            }
             byte[] buf = new byte[cap];
             raf.readFully(buf);
             String text = new String(buf, java.nio.charset.StandardCharsets.UTF_8);
             String[] lines = text.split("\n");
-            int start = Math.max(0, lines.length - 250);
+            int start = maxLines > 0 ? Math.max(0, lines.length - maxLines) : (len > cap && lines.length > 1 ? 1 : 0);
             int skipped = 0;
             for (int i = start; i < lines.length; i++) {
                 String l = lines[i];
                 if (l.contains("DeleteCriticalSection") || l.contains("VirtualFree")) { skipped++; continue; }
                 sb.append(l).append('\n');
             }
-            if (skipped > 0) sb.append("[copy-log] filtered ").append(skipped).append(" teardown lines\n");
+            if (skipped > 0) sb.append("[").append(tag).append("] filtered ").append(skipped).append(" teardown lines\n");
         } catch (Exception e) {
-            sb.append("Log read error: ").append(e.getMessage()).append('\n');
+            sb.append("Log read error (").append(f.getName()).append("): ").append(e.getMessage()).append('\n');
+        }
+    }
+
+    /** Diagnostic header (6 lines) + filtered tail of acrecomp.log (up to 256 KiB, last 250 lines). */
+    String buildCopyLog(File f) {
+        StringBuilder sb = new StringBuilder();
+        appendDiagnosticHeader(sb);
+        if (!f.isFile()) { sb.append("(no log yet)\n"); return sb.toString(); }
+        appendTailFiltered(sb, f, 262144L, 250, "copy-log");
+        return sb.toString();
+    }
+
+    /** Full GitHub-ready diagnostic report: header + filtered acrecomp.log + stderr + crash/stopdump files + logcat. */
+    String buildExportLog() {
+        StringBuilder sb = new StringBuilder(65536);
+        appendDiagnosticHeader(sb);
+        File user = userDir();
+        sb.append("\n=== acrecomp.log ===\n");
+        appendTailFiltered(sb, new File(user, "acrecomp.log"), 2L * 1024L * 1024L, 0, "export-log");
+
+        File stderrFile = new File(user, "stderr.log");
+        if (stderrFile.isFile() && stderrFile.length() > 0L) {
+            sb.append("\n=== stderr.log ===\n");
+            appendTailFiltered(sb, stderrFile, 512L * 1024L, 0, "export-log");
+        }
+
+        File[] extras = user.listFiles((dir, name) -> {
+            String lo = name.toLowerCase(java.util.Locale.US);
+            return lo.startsWith("crash") || lo.startsWith("stopdump") || lo.startsWith("port-last-trap")
+                    || lo.endsWith("_d3d9.log") || lo.endsWith(".dmp.txt");
+        });
+        if (extras != null && extras.length > 0) {
+            java.util.Arrays.sort(extras, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+            int count = Math.min(extras.length, 4);
+            for (int i = 0; i < count; i++) {
+                if (!extras[i].isFile() || extras[i].length() <= 0L) continue;
+                sb.append("\n=== ").append(extras[i].getName()).append(" ===\n");
+                appendTailFiltered(sb, extras[i], 256L * 1024L, 0, "export-log");
+            }
+        }
+
+        sb.append("\n=== logcat (recent process lines) ===\n");
+        try {
+            Process proc = new ProcessBuilder("logcat", "-d", "-t", "200", "--pid=" + android.os.Process.myPid())
+                    .redirectErrorStream(true).start();
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(proc.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
+                String line;
+                int totalChars = 0;
+                while ((line = br.readLine()) != null && totalChars < 65536) {
+                    sb.append(line).append('\n');
+                    totalChars += line.length() + 1;
+                }
+            }
+            proc.destroy();
+        } catch (Exception e) {
+            sb.append("(logcat unavailable: ").append(e.getMessage()).append(")\n");
         }
         return sb.toString();
     }

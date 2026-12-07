@@ -57,6 +57,9 @@
     <string name="btn_clear_jit">"SVUOTA CACHE JIT"</string>
     <string name="btn_clear_jit_size">"SVUOTA CACHE JIT (%1$s)"</string>
     <string name="btn_copy_log">"COPIA LOG (100 RIGHE)"</string>
+    <string name="btn_export_log">"ESPORTA LOG (GITHUB)"</string>
     <string name="jit_cleared">"Cache JIT svuotata (%1$d file rimossi)."</string>
     <string name="log_copied">"Ultime 100 righe copiate negli appunti."</string>
+    <string name="log_exported">"Log esportato per GitHub (%1$d KB)."</string>
+    <string name="log_export_failed">"Esportazione log non riuscita: %1$s"</string>
 </resources>

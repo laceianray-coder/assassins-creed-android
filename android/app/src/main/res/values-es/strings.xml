@@ -57,6 +57,9 @@
     <string name="btn_clear_jit">"BORRAR CACHÉ JIT"</string>
     <string name="btn_clear_jit_size">"BORRAR CACHÉ JIT (%1$s)"</string>
     <string name="btn_copy_log">"COPIAR REGISTRO (100 LÍNEAS)"</string>
+    <string name="btn_export_log">"EXPORTAR REGISTRO (GITHUB)"</string>
     <string name="jit_cleared">"Caché JIT borrada (%1$d archivo(s) eliminado(s))."</string>
     <string name="log_copied">"Últimas 100 líneas copiadas al portapapeles."</string>
+    <string name="log_exported">"Registro exportado para GitHub (%1$d KB)."</string>
+    <string name="log_export_failed">"Error al exportar el registro: %1$s"</string>
 </resources>
