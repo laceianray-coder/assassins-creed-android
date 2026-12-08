@@ -25,7 +25,8 @@ extern "C" IDirect3D9* Direct3DCreate9(UINT sdk);
 extern "C" void dxvkAndroidSetWindow(ANativeWindow* window);
 extern "C" HWND dxvkAndroidGetWindowHandle();
 extern "C" void dxvkAndroidSetRenderSize(uint32_t width,uint32_t height);
-void setD3D9RenderSize(unsigned width,unsigned height){dxvkAndroidSetRenderSize(width,height);}
+extern "C" void tm_user32_set_render_size(int w, int h);
+void setD3D9RenderSize(unsigned width,unsigned height){dxvkAndroidSetRenderSize(width,height);tm_user32_set_render_size((int)width,(int)height);}
 #ifndef __ANDROID__
 extern "C" ANativeWindow* dxvkCreateTestWindow();
 extern "C" void dxvkDestroyTestWindow(ANativeWindow* window);
@@ -406,6 +407,8 @@ uint32_t dispatchGuestD3D9(uint32_t token,const uint32_t* args,uint32_t* argumen
             parameters.Windowed=p[8];parameters.EnableAutoDepthStencil=p[9];parameters.AutoDepthStencilFormat=static_cast<D3DFORMAT>(p[10]);parameters.Flags=p[11];parameters.FullScreen_RefreshRateInHz=p[12];parameters.PresentationInterval=hostPresentInterval();
             IDirect3DDevice9* device=nullptr;HRESULT status=d3d->CreateDevice(args[1],static_cast<D3DDEVTYPE>(args[2]),window,args[4],&parameters,&device);
             NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"D3D9","D3D9 backbuffer %ux%u CreateDevice result=%08x",parameters.BackBufferWidth,parameters.BackBufferHeight,uint32_t(status));
+            if(SUCCEEDED(status)&&parameters.BackBufferWidth&&parameters.BackBufferHeight)
+                tm_user32_set_render_size((int)parameters.BackBufferWidth,(int)parameters.BackBufferHeight);
             // Without a device the game carries on and faults later in its own
             // code (PowerVR GE8322 reports): after its retry also fails, stop
             // here with the reason instead.
@@ -430,6 +433,8 @@ uint32_t dispatchGuestD3D9(uint32_t token,const uint32_t* args,uint32_t* argumen
                     if(!attempt)std::this_thread::sleep_for(std::chrono::milliseconds(100));}
             }
             deviceResetPending=status==D3DERR_DEVICELOST;
+            if(SUCCEEDED(status)&&p.BackBufferWidth&&p.BackBufferHeight)
+                tm_user32_set_render_size((int)p.BackBufferWidth,(int)p.BackBufferHeight);
             NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"D3D9","D3D9 Reset backbuffer %ux%u result=%08x",p.BackBufferWidth,p.BackBufferHeight,uint32_t(status));return status;}
         case 23:{*argumentCount=9;if(args[8])throw std::runtime_error("Shared texture handle pending");if(!args[7])return D3DERR_INVALIDCALL;
             auto original=static_cast<D3DFORMAT>(args[5]),format=nativeTextureFormat(device,original,args[4],D3DRTYPE_TEXTURE);IDirect3DTexture9* texture=nullptr;

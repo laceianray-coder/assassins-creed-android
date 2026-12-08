@@ -15,7 +15,13 @@ android {
     }
     // libacrecomp.so (runtime + lifted game code) is prebuilt locally with the
     // NDK from the user's own AssassinsCreed_Dx9.exe; see port/RECOMP_STATUS.md.
-    packaging { jniLibs { useLegacyPackaging = true } }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            /* Preserve patchelf-patched .dynstr PT_LOAD alignment on prebuilt Turnip on Android 15/16. */
+            keepDebugSymbols += "**/libvulkan_turnip.so"
+        }
+    }
     buildTypes {
         getByName("debug") { isDebuggable = true }
     }

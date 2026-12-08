@@ -123,6 +123,7 @@ void tm_input_rumble(int i, int low, int high) {
  * WM_MOUSEWHEEL in client coordinates of its window -- and as the DirectInput mouse
  * (relative motion and buttons, immediate and buffered). */
 void tm_user32_client_size(int *w, int *h);
+void tm_user32_render_size(int *w, int *h);
 static struct { int x, y, buttons, have; int dx, dy, dz; } g_mouse;
 #define MEVQ 128
 static struct { uint8_t ofs, pad[3]; uint32_t data, time, seq; } g_mev[MEVQ];
@@ -140,7 +141,8 @@ void tm_input_mouse(float nx, float ny, int buttons, int wheel) {
     static int init;
     if (!init) { init = 1; const char *e = getenv("TM_MOUSE_HOME"); g_home = !(e && *e == '0'); }
     int cw = 0, ch = 0;
-    tm_user32_client_size(&cw, &ch);
+    tm_user32_render_size(&cw, &ch);
+    if (cw <= 0 || ch <= 0) tm_user32_client_size(&cw, &ch);
     if (cw <= 0 || ch <= 0) return;
     if (nx < 0) nx = 0; if (nx > 1) nx = 1; if (ny < 0) ny = 0; if (ny > 1) ny = 1;
     int x = (int)(nx * (float)(cw - 1) + 0.5f), y = (int)(ny * (float)(ch - 1) + 0.5f);
@@ -150,16 +152,17 @@ void tm_input_mouse(float nx, float ny, int buttons, int wheel) {
     int old = g_mouse.buttons;
     /* The game hides the Windows cursor and moves its own by the DirectInput motion, from
      * a start of its choosing. When the cursor jumps (a new touch; and the very first time)
-     * the motion first runs into the top-left corner -- the game keeps its cursor inside
-     * the window -- and from there to the touch, so its cursor lands where the finger is. */
+     * push corner-homing ONLY into the buffered event stream (never subtract 20000 from
+     * immediate g_mouse.dx/dy, which would slam DIMOUSESTATE polls to (0,0)). */
+    int buf_dx = dx, buf_dy = dy;
     if (!g_mouse.have || (!old && !buttons && (dx * dx + dy * dy) > 40 * 40)) {   /* a jump (a new touch) */
-        if (g_home) { mev_push(0, (uint32_t)-20000); mev_push(4, (uint32_t)-20000); g_mouse.dx -= 20000; g_mouse.dy -= 20000; }
-        dx = x; dy = y;
+        if (g_home) { mev_push(0, (uint32_t)-20000); mev_push(4, (uint32_t)-20000); }
+        buf_dx = x; buf_dy = y;
     }
     g_mouse.x = x; g_mouse.y = y; g_mouse.have = 1; g_mouse.buttons = buttons;
     g_mouse.dx += dx; g_mouse.dy += dy; g_mouse.dz += wheel * 120;
-    if (dx) mev_push(0, (uint32_t)dx);
-    if (dy) mev_push(4, (uint32_t)dy);
+    if (buf_dx) mev_push(0, (uint32_t)buf_dx);
+    if (buf_dy) mev_push(4, (uint32_t)buf_dy);
     if (wheel) mev_push(8, (uint32_t)(wheel * 120));
     for (int b = 0; b < 3; b++) if ((old ^ buttons) & (1 << b)) mev_push((uint8_t)(12 + b), buttons & (1 << b) ? 0x80 : 0);
     pthread_mutex_unlock(&g_mu);

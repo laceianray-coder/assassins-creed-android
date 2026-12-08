@@ -157,11 +157,19 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         frame.addView(sv, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         // On-screen gamepad (setting "Touch-Steuerung"; automatic = when no controller is there)
         touchPad = new TouchPad(this, (buttons, lt, rt, lx, ly, rx, ry) -> {
-            int slot = slotFor(TOUCH_DEVICE, true);
+            int slot = promoteToSlot0(TOUCH_DEVICE);
             if (slot < 0) return;
             int[] st = pad[slot];
             st[0] = buttons; st[1] = 0; st[2] = lt; st[3] = rt; st[4] = lx; st[5] = ly; st[6] = rx; st[7] = ry;
             sendPad(slot);
+        });
+        touchPad.setTapListener((nx, ny) -> {
+            if (!started) return;
+            touchX = nx; touchY = ny;
+            ui.removeCallbacks(touchPress); ui.removeCallbacks(touchRelease);
+            touchDown = false; touchUpPending = true;
+            nativeMouse(nx, ny, 0, 0);
+            ui.postDelayed(touchPress, 70);
         });
         touchPad.setVisibility(View.GONE);
         frame.addView(touchPad, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -787,10 +795,20 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             case KeyEvent.KEYCODE_BUTTON_THUMBR: return 0x0080;
             case KeyEvent.KEYCODE_BUTTON_L1: return 0x0100;
             case KeyEvent.KEYCODE_BUTTON_R1: return 0x0200;
-            case KeyEvent.KEYCODE_BUTTON_A: return 0x1000;
-            case KeyEvent.KEYCODE_BUTTON_B: return 0x2000;
-            case KeyEvent.KEYCODE_BUTTON_X: return 0x4000;
-            case KeyEvent.KEYCODE_BUTTON_Y: return 0x8000;
+            case KeyEvent.KEYCODE_BUTTON_A:
+            case KeyEvent.KEYCODE_BUTTON_1: return 0x1000;
+            case KeyEvent.KEYCODE_BUTTON_B:
+            case KeyEvent.KEYCODE_BUTTON_2: return 0x2000;
+            case KeyEvent.KEYCODE_BUTTON_X:
+            case KeyEvent.KEYCODE_BUTTON_3: return 0x4000;
+            case KeyEvent.KEYCODE_BUTTON_Y:
+            case KeyEvent.KEYCODE_BUTTON_4: return 0x8000;
+            case KeyEvent.KEYCODE_BUTTON_5: return 0x0100;
+            case KeyEvent.KEYCODE_BUTTON_6: return 0x0200;
+            case KeyEvent.KEYCODE_BUTTON_9: return 0x0020;
+            case KeyEvent.KEYCODE_BUTTON_10: return 0x0010;
+            case KeyEvent.KEYCODE_BUTTON_11: return 0x0040;
+            case KeyEvent.KEYCODE_BUTTON_12: return 0x0080;
         }
         return 0;
     }
@@ -818,8 +836,49 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
     static boolean isGamepad(InputDevice d) {
         if (d == null || d.isVirtual()) return false;
+        String name = d.getName();
+        if (name != null) {
+            String low = name.toLowerCase(java.util.Locale.US);
+            // Reject phantom Xiaomi/POCO/OEM sensors that advertise SOURCE_JOYSTICK with no real controls
+            if (low.contains("fingerprint") || low.contains("uinput-fpc") || low.contains("fpc")
+                    || low.contains("touchscreen") || low.contains("touch_dev") || low.contains("gpio-keys")
+                    || low.contains("qpnp_pon") || low.contains("hall") || low.contains("headset")
+                    || low.contains("sensor") || low.contains("accelerometer") || low.contains("gyro")) {
+                return false;
+            }
+        }
         int src = d.getSources();
-        return (src & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD || (src & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
+        boolean hasGp = (src & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD;
+        boolean hasJoy = (src & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
+        if (!hasGp && !hasJoy) return false;
+        boolean[] keys = d.hasKeys(
+                KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_B,
+                KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_BUTTON_Y,
+                KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_BUTTON_R1,
+                KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_BUTTON_SELECT,
+                KeyEvent.KEYCODE_BUTTON_1, KeyEvent.KEYCODE_BUTTON_2);
+        boolean anyKey = false;
+        for (boolean k : keys) if (k) { anyKey = true; break; }
+        if (anyKey) return true;
+        // Fallback: genuine joystick with dual-axis X/Y + Z/RZ/RX/RY ranges (no phantom 1-axis sensor)
+        return hasJoy && d.getMotionRange(MotionEvent.AXIS_X, InputDevice.SOURCE_JOYSTICK) != null
+                && d.getMotionRange(MotionEvent.AXIS_Y, InputDevice.SOURCE_JOYSTICK) != null
+                && (d.getMotionRange(MotionEvent.AXIS_Z, InputDevice.SOURCE_JOYSTICK) != null
+                    || d.getMotionRange(MotionEvent.AXIS_RX, InputDevice.SOURCE_JOYSTICK) != null);
+    }
+    /** Ensure an actively used device owns XInput slot 0 (the only slot AC1 polls via DirectInput). */
+    int promoteToSlot0(int device) {
+        if (device == android.view.KeyCharacterMap.VIRTUAL_KEYBOARD) return slotFor(device, true);
+        int cur = slotFor(device, true);
+        if (cur <= 0) return cur;
+        // Swap slot cur into slot 0 so active physical controller or TouchPad always drives AC1
+        int prev0 = slotDevice[0];
+        int[] tmp = pad[0];
+        slotDevice[0] = device; pad[0] = pad[cur];
+        slotDevice[cur] = prev0; pad[cur] = tmp;
+        Log.i(TAG, "promoted controller to slot 0: " + (device == TOUCH_DEVICE ? "touch pad" : String.valueOf(InputDevice.getDevice(device))));
+        if (started) { sendPad(0); sendPad(cur); }
+        return 0;
     }
     /** The XInput slot of an input device (creating one if asked and a slot is free), or -1. */
     int slotFor(int device, boolean create) {
@@ -848,11 +907,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         for (int id : InputDevice.getDeviceIds()) if (isGamepad(InputDevice.getDevice(id))) return true;
         return false;
     }
-    /** Slots for the controllers present at start: built-in ones first, then the others. */
+    /** Slots for the controllers present at start: external USB/BT pads first, then built-in ones. */
     void assignPads() {
         java.util.List<InputDevice> devs = new java.util.ArrayList<>();
         for (int id : InputDevice.getDeviceIds()) { InputDevice d = InputDevice.getDevice(id); if (isGamepad(d)) devs.add(d); }
-        devs.sort((a, b) -> Boolean.compare(a.isExternal(), b.isExternal()));
+        devs.sort((a, b) -> Boolean.compare(b.isExternal(), a.isExternal()));
         for (InputDevice d : devs) slotFor(d.getId(), true);
         updateTouchPad();
         for (int i = 0; i < PADS; i++) if (slotDevice[i] != NO_DEVICE) sendPad(i);
@@ -863,7 +922,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         boolean show = started && (mode.equals("on") || (mode.equals("auto") && !anyGamepad()));
         if (show && touchPad.getVisibility() != View.VISIBLE) {
             touchPad.setVisibility(View.VISIBLE);
-            int slot = slotFor(TOUCH_DEVICE, true);
+            int slot = mode.equals("on") ? promoteToSlot0(TOUCH_DEVICE) : slotFor(TOUCH_DEVICE, true);
             if (slot >= 0) sendPad(slot);
         } else if (!show && touchPad.getVisibility() == View.VISIBLE) {
             touchPad.reset();
@@ -910,11 +969,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         boolean fromPad = KeyEvent.isGamepadButton(code)
                 || (devSrc & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
                 || (devSrc & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
-        int slot = fromPad ? slotFor(e.getDeviceId(), true) : -1;
+        int slot = fromPad ? promoteToSlot0(e.getDeviceId()) : -1;
         if (slot >= 0) {
+            if ("auto".equals(Launcher.get(prefs, "touch")) && touchPad.getVisibility() == View.VISIBLE && e.getDeviceId() != TOUCH_DEVICE) {
+                touchPad.reset(); touchPad.setVisibility(View.GONE); releaseSlot(TOUCH_DEVICE);
+            }
             int[] st = pad[slot];
-            if (code == KeyEvent.KEYCODE_BUTTON_L2) { st[2] = down ? 255 : 0; sendPad(slot); return true; }
-            if (code == KeyEvent.KEYCODE_BUTTON_R2) { st[3] = down ? 255 : 0; sendPad(slot); return true; }
+            if (code == KeyEvent.KEYCODE_BUTTON_L2 || code == KeyEvent.KEYCODE_BUTTON_7) { st[2] = down ? 255 : 0; sendPad(slot); return true; }
+            if (code == KeyEvent.KEYCODE_BUTTON_R2 || code == KeyEvent.KEYCODE_BUTTON_8) { st[3] = down ? 255 : 0; sendPad(slot); return true; }
             int bit = xinputBit(code);
             if (code == KeyEvent.KEYCODE_BACK) bit = 0x2000;       // Back acts as B
             if (bit != 0) {
@@ -935,22 +997,35 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     @Override public boolean dispatchGenericMotionEvent(MotionEvent e) {
         if (!started) return super.dispatchGenericMotionEvent(e);   // start screen: the stick moves the focus
-        int slot = (e.getSource() & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK && e.getAction() == MotionEvent.ACTION_MOVE
-                ? slotFor(e.getDeviceId(), true) : -1;
-        if (slot >= 0) {
-            int[] st = pad[slot];
-            st[4] = axis(e.getAxisValue(MotionEvent.AXIS_X));
-            st[5] = axis(-e.getAxisValue(MotionEvent.AXIS_Y));
-            st[6] = axis(e.getAxisValue(MotionEvent.AXIS_Z));
-            st[7] = axis(-e.getAxisValue(MotionEvent.AXIS_RZ));
-            float lt = Math.max(e.getAxisValue(MotionEvent.AXIS_LTRIGGER), e.getAxisValue(MotionEvent.AXIS_BRAKE));
-            float rt = Math.max(e.getAxisValue(MotionEvent.AXIS_RTRIGGER), e.getAxisValue(MotionEvent.AXIS_GAS));
-            st[2] = Math.round(Math.max(0f, Math.min(1f, lt)) * 255f);
-            st[3] = Math.round(Math.max(0f, Math.min(1f, rt)) * 255f);
-            float hx = e.getAxisValue(MotionEvent.AXIS_HAT_X), hy = e.getAxisValue(MotionEvent.AXIS_HAT_Y);
-            st[1] = (hy < -0.5f ? 0x0001 : 0) | (hy > 0.5f ? 0x0002 : 0) | (hx < -0.5f ? 0x0004 : 0) | (hx > 0.5f ? 0x0008 : 0);
-            sendPad(slot);
-            return true;
+        if ((e.getSource() & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK && e.getAction() == MotionEvent.ACTION_MOVE) {
+            InputDevice d = e.getDevice();
+            if (d != null && !isGamepad(d)) return super.dispatchGenericMotionEvent(e);
+            int slot = promoteToSlot0(e.getDeviceId());
+            if (slot >= 0) {
+                int[] st = pad[slot];
+                st[4] = axis(e.getAxisValue(MotionEvent.AXIS_X));
+                st[5] = axis(-e.getAxisValue(MotionEvent.AXIS_Y));
+                // Right stick: standard Xbox/Android uses AXIS_Z/AXIS_RZ; Switch/PS/HID pads often use AXIS_RX/AXIS_RY
+                float rx = e.getAxisValue(MotionEvent.AXIS_Z), ry = e.getAxisValue(MotionEvent.AXIS_RZ);
+                boolean hasRxRy = d != null && d.getMotionRange(MotionEvent.AXIS_RX, InputDevice.SOURCE_JOYSTICK) != null
+                        && d.getMotionRange(MotionEvent.AXIS_RY, InputDevice.SOURCE_JOYSTICK) != null;
+                boolean hasZRz = d != null && d.getMotionRange(MotionEvent.AXIS_Z, InputDevice.SOURCE_JOYSTICK) != null
+                        && d.getMotionRange(MotionEvent.AXIS_RZ, InputDevice.SOURCE_JOYSTICK) != null;
+                if (hasRxRy && (!hasZRz || (Math.abs(rx) < 0.05f && Math.abs(ry) < 0.05f))) {
+                    rx = e.getAxisValue(MotionEvent.AXIS_RX);
+                    ry = e.getAxisValue(MotionEvent.AXIS_RY);
+                }
+                st[6] = axis(rx);
+                st[7] = axis(-ry);
+                float lt = Math.max(e.getAxisValue(MotionEvent.AXIS_LTRIGGER), e.getAxisValue(MotionEvent.AXIS_BRAKE));
+                float rt = Math.max(e.getAxisValue(MotionEvent.AXIS_RTRIGGER), e.getAxisValue(MotionEvent.AXIS_GAS));
+                st[2] = Math.round(Math.max(0f, Math.min(1f, lt)) * 255f);
+                st[3] = Math.round(Math.max(0f, Math.min(1f, rt)) * 255f);
+                float hx = e.getAxisValue(MotionEvent.AXIS_HAT_X), hy = e.getAxisValue(MotionEvent.AXIS_HAT_Y);
+                st[1] = (hy < -0.5f ? 0x0001 : 0) | (hy > 0.5f ? 0x0002 : 0) | (hx < -0.5f ? 0x0004 : 0) | (hx > 0.5f ? 0x0008 : 0);
+                sendPad(slot);
+                return true;
+            }
         }
         return super.dispatchGenericMotionEvent(e);
     }

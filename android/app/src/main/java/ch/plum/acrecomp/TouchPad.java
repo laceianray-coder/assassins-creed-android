@@ -22,6 +22,7 @@ import android.view.View;
  */
 public class TouchPad extends View {
     public interface Listener { void onPad(int buttons, int lt, int rt, int lx, int ly, int rx, int ry); }
+    public interface TapListener { void onTap(float nx, float ny); }
 
     static final int DUP = 0x0001, DDOWN = 0x0002, DLEFT = 0x0004, DRIGHT = 0x0008, START = 0x0010, BACK = 0x0020,
             LB = 0x0100, RB = 0x0200, A = 0x1000, B = 0x2000, X = 0x4000, Y = 0x8000;
@@ -62,12 +63,13 @@ public class TouchPad extends View {
         invalidate();
     }
     private final Listener listener;
+    private TapListener tapListener;
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), ring = new Paint(Paint.ANTI_ALIAS_FLAG), text = new Paint(Paint.ANTI_ALIAS_FLAG);
     private int stickPointer = -1, camPointer = -1;
-    private float stickX0, stickY0, stickX, stickY, camX, camY;
+    private float stickX0, stickY0, stickX, stickY, camX0, camY0, camX, camY;
     private float camDx, camDy;                 // smoothed drag speed -> right stick
-    private boolean highProfile;
-    private long camLast;
+    private boolean highProfile, stickMoved, camMoved;
+    private long camLast, stickDownAt, camDownAt;
     private int lastButtons, lastLt, lastRt, lastLx, lastLy, lastRx, lastRy;
 
     public TouchPad(Context c, Listener l) {
@@ -78,6 +80,8 @@ public class TouchPad extends View {
         text.setTypeface(Typeface.create(Typeface.DEFAULT_BOLD, Typeface.BOLD));
         setHapticFeedbackEnabled(true);
     }
+
+    public void setTapListener(TapListener tl) { tapListener = tl; }
 
     private float stickRadius() { return getHeight() * 0.13f; }
     private boolean inStickZone(float x, float y) { return x < getWidth() * 0.40f && y > getHeight() * 0.42f; }
@@ -106,29 +110,45 @@ public class TouchPad extends View {
                     performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                 } else if (b == null && stickPointer < 0 && inStickZone(x, y)) {
                     stickPointer = id; stickX0 = stickX = x; stickY0 = stickY = y;
+                    stickMoved = false; stickDownAt = e.getEventTime();
                 } else if (b == null && camPointer < 0 && inCameraZone(x, y)) {
-                    camPointer = id; camX = x; camY = y; camDx = camDy = 0; camLast = e.getEventTime();
+                    camPointer = id; camX0 = camX = x; camY0 = camY = y; camDx = camDy = 0;
+                    camMoved = false; camDownAt = camLast = e.getEventTime();
                 } else if (act == MotionEvent.ACTION_DOWN) return false;
                 break;
             }
-            case MotionEvent.ACTION_MOVE:
+            case MotionEvent.ACTION_MOVE: {
+                float tapSlop = Math.max(18f, getHeight() * 0.02f);
                 for (int i = 0; i < e.getPointerCount(); i++) {
                     int pid = e.getPointerId(i);
-                    if (pid == stickPointer) { stickX = e.getX(i); stickY = e.getY(i); }
-                    else if (pid == camPointer) {
+                    if (pid == stickPointer) {
+                        stickX = e.getX(i); stickY = e.getY(i);
+                        if (Math.hypot(stickX - stickX0, stickY - stickY0) > tapSlop) stickMoved = true;
+                    } else if (pid == camPointer) {
+                        float nx = e.getX(i), ny = e.getY(i);
+                        if (Math.hypot(nx - camX0, ny - camY0) > tapSlop) camMoved = true;
                         float dt = Math.max(8f, e.getEventTime() - camLast);
-                        float vx = (e.getX(i) - camX) / dt, vy = (e.getY(i) - camY) / dt;   // px per ms
+                        float vx = (nx - camX) / dt, vy = (ny - camY) / dt;   // px per ms
                         camDx = camDx * 0.5f + vx * 0.5f; camDy = camDy * 0.5f + vy * 0.5f;
-                        camX = e.getX(i); camY = e.getY(i); camLast = e.getEventTime();
+                        camX = nx; camY = ny; camLast = e.getEventTime();
                     }
                 }
                 break;
+            }
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_POINTER_UP:
             case MotionEvent.ACTION_CANCEL:
                 if (act == MotionEvent.ACTION_CANCEL) { reset(); break; }
-                if (id == stickPointer) stickPointer = -1;
-                if (id == camPointer) { camPointer = -1; camDx = camDy = 0; }
+                if (id == stickPointer) {
+                    if (!stickMoved && e.getEventTime() - stickDownAt < 280 && tapListener != null && getWidth() > 0 && getHeight() > 0)
+                        tapListener.onTap(stickX0 / getWidth(), stickY0 / getHeight());
+                    stickPointer = -1;
+                }
+                if (id == camPointer) {
+                    if (!camMoved && e.getEventTime() - camDownAt < 280 && tapListener != null && getWidth() > 0 && getHeight() > 0)
+                        tapListener.onTap(camX0 / getWidth(), camY0 / getHeight());
+                    camPointer = -1; camDx = camDy = 0;
+                }
                 for (Btn b : btns) if (b.pointer == id) b.pointer = -1;
                 break;
         }

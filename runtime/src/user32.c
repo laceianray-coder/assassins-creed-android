@@ -58,7 +58,11 @@ static tm_window *win_get(uint32_t h) {
     return NULL;
 }
 
+static int g_render_w = 0, g_render_h = 0;
 void tm_user32_set_screen(int w, int h) { g_screen_w = w; g_screen_h = h; }
+void tm_user32_set_render_size(int w, int h) {
+    if (w > 0 && h > 0) { g_render_w = w; g_render_h = h; }
+}
 /* Fill mode: the platform shows exactly one full-screen surface (Android), so a
  * top-level window always covers the screen - as if maximized without borders -
  * whatever size the game asks for. The game learns the size through WM_SIZE /
@@ -80,6 +84,10 @@ void tm_user32_client_size(int *w, int *h) {
     uint32_t hw = g_focus ? g_focus : g_win[0].hwnd;
     tm_window *win = win_get(hw);
     if (win) { *w = (int)win->w; *h = (int)win->h; } else { *w = g_screen_w; *h = g_screen_h; }
+}
+void tm_user32_render_size(int *w, int *h) {
+    if (g_render_w > 0 && g_render_h > 0) { *w = g_render_w; *h = g_render_h; return; }
+    tm_user32_client_size(w, h);
 }
 void tm_user32_post_input(uint32_t msg, uint32_t wp, uint32_t lp) {
     uint32_t h = g_focus ? g_focus : (g_win[0].hwnd);

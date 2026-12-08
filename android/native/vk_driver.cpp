@@ -195,6 +195,16 @@ extern "C" void acLoadCustomVulkanDriver(const char* tempDir) {
         void* fn = dlsym(h, "vkGetInstanceProcAddr");
         std::string devName;
         if (fn && probeVulkanDriverHasAdapter(fn, &devName)) {
+            std::string devLower;
+            devLower.reserve(devName.size());
+            for (char c : devName) devLower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+            if (!isCustom && devLower.find("turnip") == std::string::npos) {
+                dlclose(h);
+                setenv("AC_VSYNC", "1", 0);
+                setSummary("Vulkan driver: System fallback (Turnip hook fell back to '%s', gpu='%s')",
+                    devName.empty() ? drvLib.c_str() : devName.c_str(), detectedGpu.c_str());
+                return;
+            }
             dxvkAndroidSetInstanceProcAddr(fn);
             setenv("AC_VSYNC", "0", 0);
             if (isCustom) {
