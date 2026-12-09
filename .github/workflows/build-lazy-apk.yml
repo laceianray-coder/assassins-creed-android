@@ -32,12 +32,12 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        
       - name: Apply A54 PanVK and GFX Menu patch
         run: |
-          if [ -f a54-perf.patch ]; then
-            git apply a54-perf.patch
-            rm -f a54-perf.patch
-          fi
+          ls -la
+          git apply --verbose a54-perf.patch
+          rm -f a54-perf.patch
         
 
       - name: Run clean-tree audit (zero copyrighted game bytes)
