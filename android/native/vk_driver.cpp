@@ -18,6 +18,7 @@
 #include <cstring>
 #include <string>
 #ifdef AC_ADRENOTOOLS
+#include <sys/system_properties.h>
 #include <adrenotools/driver.h>
 #include <vulkan/vulkan.h>
 #endif
@@ -117,6 +118,51 @@ static std::string querySystemVulkanGpu(uint32_t* outVendorId) {
 // deviceName ("Adreno (TM) 619", "Adreno (TM) 642L"). Older stock 6xx drivers often lack
 // BC1-3 compression or crash on DXVK; Adreno 7xx/8xx stock Vulkan 1.3 drivers work best
 // natively (with SCALED vertex emulation & keep-DS) and avoid Turnip hangs/slowdowns.
+static bool containsCaseInsensitive(const std::string& haystack, const char* needle) {
+    if (!needle || !*needle) return false;
+    std::string h, n;
+    h.reserve(haystack.size());
+    for (char c : haystack) h.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    for (const char* p = needle; *p; ++p) n.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(*p))));
+    return h.find(n) != std::string::npos;
+}
+
+static std::string getSystemProp(const char* prop) {
+    char buf[PROP_VALUE_MAX]{};
+    int len = __system_property_get(prop, buf);
+    return len > 0 ? std::string(buf, static_cast<size_t>(len)) : std::string();
+}
+
+static bool isPanvkDriver(const std::string& drvLib, const char* extName) {
+    if (containsCaseInsensitive(drvLib, "panfrost") || containsCaseInsensitive(drvLib, "panvk")) return true;
+    if (extName && (containsCaseInsensitive(extName, "panvk") || containsCaseInsensitive(extName, "fristonerr"))) return true;
+    return false;
+}
+
+static bool isA54Exynos1380Device(const std::string& detectedGpu, uint32_t vendorId) {
+    // Restrict strictly to Samsung Galaxy A54 / Exynos 1380 (s5e8835) on ARM Mali
+    // so other Mali-G68 SoCs (e.g. Exynos 1280 / Dimensity 1080) are unaffected.
+    if (vendorId != 0 && vendorId != 0x13B5) return false;
+    const char* props[] = {
+        "ro.board.platform",
+        "ro.hardware.chipname",
+        "ro.soc.model",
+        "ro.hardware",
+        "ro.product.model",
+        "ro.product.vendor.model",
+    };
+    for (const char* prop : props) {
+        std::string val = getSystemProp(prop);
+        if (containsCaseInsensitive(val, "s5e8835") ||
+            containsCaseInsensitive(val, "exynos1380") ||
+            containsCaseInsensitive(val, "exynos 1380") ||
+            containsCaseInsensitive(val, "sm-a546")) {
+            return true;
+        }
+    }
+    (void)detectedGpu;
+    return false;
+}
 static bool isTurnipAutoGpu(const std::string& raw, uint32_t vendorId) {
     if (vendorId != 0 && vendorId != 0x5143) return false; // 0x5143 = Qualcomm
     std::string lower;
@@ -185,6 +231,22 @@ extern "C" void acLoadCustomVulkanDriver(const char* tempDir) {
     }
 
     if (!drvDir.empty() && drvDir.back() != '/') drvDir += '/';
+bool panvkStrideApplied = false;
+    if (isCustom && isPanvkDriver(drvLib, extName) && isA54Exynos1380Device(detectedGpu, vendorId)) {
+        const char* cur = std::getenv("PANVK_ATOM_STRIDE");
+        if (!cur || !*cur) {
+            setenv("PANVK_ATOM_STRIDE", "56", 0);
+            panvkStrideApplied = true;
+            __android_log_print(ANDROID_LOG_INFO, "ACRecomp",
+                "Vulkan driver: set PANVK_ATOM_STRIDE=56 before loading PanVK '%s' on '%s' (platform='%s', model='%s')",
+                drvLib.c_str(), detectedGpu.c_str(),
+                getSystemProp("ro.board.platform").c_str(), getSystemProp("ro.product.model").c_str());
+        } else {
+            __android_log_print(ANDROID_LOG_INFO, "ACRecomp",
+                "Vulkan driver: keeping existing PANVK_ATOM_STRIDE=%s before loading PanVK '%s'",
+                cur, drvLib.c_str());
+        }
+    }
     void* h = adrenotools_open_libvulkan(RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM,
         tempDir && *tempDir ? tempDir : nullptr, hooks.c_str(), drvDir.c_str(), drvLib.c_str(), nullptr, nullptr);
     if (!h && isCustom) {
@@ -209,8 +271,15 @@ extern "C" void acLoadCustomVulkanDriver(const char* tempDir) {
             setenv("AC_VSYNC", "0", 0);
             if (isCustom) {
                 std::string full = drvDir + drvLib;
-                setSummary("Vulkan driver: Custom '%s' (%s, gpu='%s')",
-                    (extName && *extName) ? extName : drvLib.c_str(), full.c_str(), detectedGpu.c_str());
+                const char* strideEnv = std::getenv("PANVK_ATOM_STRIDE");
+                if (panvkStrideApplied || (isPanvkDriver(drvLib, extName) && strideEnv && *strideEnv)) {
+                    std::string extra = full + ", PANVK_ATOM_STRIDE=" + (strideEnv ? strideEnv : "");
+                    setSummary("Vulkan driver: Custom '%s' (%s, gpu='%s')",
+                        (extName && *extName) ? extName : drvLib.c_str(), extra.c_str(), detectedGpu.c_str());
+                } else {
+                    setSummary("Vulkan driver: Custom '%s' (%s, gpu='%s')",
+                        (extName && *extName) ? extName : drvLib.c_str(), full.c_str(), detectedGpu.c_str());
+                }
             } else {
                 setSummary("Vulkan driver: Mesa Turnip ('%s', gpu='%s')",
                     devName.empty() ? drvLib.c_str() : devName.c_str(), detectedGpu.c_str());
