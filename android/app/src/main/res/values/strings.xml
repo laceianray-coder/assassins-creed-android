@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- UI texts of the start screen and touch pad. Translations: values-de, values-fr, values-it, values-es.
      "|"-separated strings are the choices of one setting, in the order the code expects. -->
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
     <string name="app_subtitle">"Assassin\'s Creed (PC) · Android · static recompilation"</string>
     <string name="app_subtitle_lazy">"Assassin\'s Creed (PC) · Android · Lazy JIT"</string>
     <string name="btn_clear_jit">"CLEAR JIT CACHE"</string>
@@ -42,7 +42,21 @@
     <string name="drv_import_failed">"Driver import failed: %1$s"</string>
     <string name="drv_import_no_so">"No valid ARM64 Vulkan .so driver found in selection."</string>
     <string name="set_fps">"Frame rate"</string>
-    <string name="set_fps_vals">"30 fps (recommended, like the original)|60 fps (fluctuates in crowds)"</string>
+    <string name="set_fps_vals">"30 fps (steady, recommended)|60 fps (fluctuates in crowds)|Unlimited"</string>
+    <string name="set_fps_hud">"FPS counter"</string>
+    <string name="set_fps_hud_vals">"FPS|Off|FPS + Frame time"</string>
+    <string name="set_gfx_scale">"Render resolution"</string>
+    <string name="set_gfx_scale_vals">"Auto (720p on non-BC GPUs)|720p|75%|50%|100% (Native)"</string>
+    <string name="set_gfx_aniso">"Anisotropic filtering"</string>
+    <string name="set_gfx_aniso_vals">"Auto (4x non-BC / 16x BC)|4x (fast)|8x|16x|Off (1x)"</string>
+    <string name="set_gfx_evict">"Evict managed textures"</string>
+    <string name="set_gfx_evict_vals">"Auto (on &lt;=6.5GB or non-BC)|Force On (saves VRAM)|Off"</string>
+    <string name="set_gfx_vram">"DXVK max VRAM"</string>
+    <string name="set_gfx_vram_vals">"Auto|512 MB|768 MB|1024 MB"</string>
+    <string name="set_panvk_heap">"PanVK heap limit"</string>
+    <string name="set_panvk_heap_vals">"Auto (driver default)|2560 MB (PanVK only)|3072 MB (PanVK only)"</string>
+    <string name="set_dxvk_hud">"DXVK Vulkan HUD"</string>
+    <string name="set_dxvk_hud_vals">"Off|FPS|FPS + Memory"</string>
     <string name="set_touch">"Touch controls"</string>
     <string name="set_touch_vals">"automatic (without controller)|always|off"</string>
     <string name="set_log">"Log at startup"</string>

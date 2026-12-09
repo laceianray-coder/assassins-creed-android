@@ -110,7 +110,7 @@ HMONITOR getDefaultMonitor(){return monitor();}
 HMONITOR enumMonitors(uint32_t index){return index?nullptr:monitor();}
 bool getDisplayName(HMONITOR handle,WCHAR (&name)[32]){if(handle!=monitor())return false;const wchar_t display[]=L"\\\\.\\DISPLAY1";std::fill(std::begin(name),std::end(name),0);std::copy(std::begin(display),std::end(display),name);return true;}
 bool getDesktopCoordinates(HMONITOR handle,RECT* rect){if(handle!=monitor()||!rect)return false;std::lock_guard<std::mutex> guard(windowMutex);*rect={0,0,static_cast<LONG>(screenWidth),static_cast<LONG>(screenHeight)};return true;}
-bool getCurrentDisplayMode(HMONITOR handle,WsiMode* mode){if(handle!=monitor()||!mode)return false;std::lock_guard<std::mutex> guard(windowMutex);*mode={screenWidth,screenHeight,{60,1},32,false};return true;}
+bool getCurrentDisplayMode(HMONITOR handle,WsiMode* mode){if(handle!=monitor()||!mode)return false;std::lock_guard<std::mutex> guard(windowMutex);uint32_t w=(renderWidth>0&&renderHeight>0)?renderWidth:screenWidth;uint32_t h=(renderWidth>0&&renderHeight>0)?renderHeight:screenHeight;*mode={w,h,{60,1},32,false};return true;}
 bool getDesktopDisplayMode(HMONITOR handle,WsiMode* mode){return getCurrentDisplayMode(handle,mode);}
 bool getDisplayMode(HMONITOR handle,uint32_t index,WsiMode* mode){
     if(handle!=monitor()||!mode)return false;

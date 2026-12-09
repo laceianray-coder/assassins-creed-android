@@ -377,5 +377,9 @@ extern "C" void ac_d3d9_set_window(void* window, int available) {
     setD3D9HostWindow(static_cast<ANativeWindow*>(window));
     acknowledgeD3D9Surface(available != 0);
 }
+/* CPU-DXT fallback (AC_FORCE_CPU_TEXTURES): turns forceCpuTextures on so nativeTextureFormat()
+ * requests A8B8G8R8 for DXT textures and the shadow decoder (d3d9_locks.inc) uploads decoded RGBA8.
+ * Defaults stay off for every GPU; the A54/PanVK driver path sets the env in vk_driver.cpp. */
+extern "C" void ac_d3d9_set_cpu_textures(int on) { setD3D9Compatibility(on != 0, 2); }
 extern "C" int ac_d3d9_wants_surface(void) { return d3d9RequestsSurface() ? 1 : 0; }
 extern "C" void ac_d3d9_set_render_size(unsigned w, unsigned h) { setD3D9RenderSize(w, h); }

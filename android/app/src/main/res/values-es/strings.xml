@@ -31,7 +31,7 @@
     <string name="drv_import_failed">"Error al importar el controlador: %1$s"</string>
     <string name="drv_import_no_so">"No se encontró ningún controlador Vulkan .so ARM64 válido en la selección."</string>
     <string name="set_fps">"Fotogramas por segundo"</string>
-    <string name="set_fps_vals">"30 fps (recomendado, como el original)|60 fps (varía en multitudes)"</string>
+    <string name="set_fps_vals">"30 fps (recomendado, como el original)|60 fps (varía en multitudes)|Sin límite"</string>
     <string name="set_touch">"Controles táctiles"</string>
     <string name="set_touch_vals">"automático (sin mando)|siempre|desactivados"</string>
     <string name="set_log">"Registro al inicio"</string>

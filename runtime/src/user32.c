@@ -59,9 +59,20 @@ static tm_window *win_get(uint32_t h) {
 }
 
 static int g_render_w = 0, g_render_h = 0;
+static int active_w(void) { return g_render_w > 0 ? g_render_w : g_screen_w; }
+static int active_h(void) { return g_render_h > 0 ? g_render_h : g_screen_h; }
 void tm_user32_set_screen(int w, int h) { g_screen_w = w; g_screen_h = h; }
 void tm_user32_set_render_size(int w, int h) {
-    if (w > 0 && h > 0) { g_render_w = w; g_render_h = h; }
+    if (w <= 0 || h <= 0) return;
+    int changed = (w != g_render_w || h != g_render_h);
+    g_render_w = w; g_render_h = h;
+    for (int i = 0; i < MAX_WIN; i++) {
+        if (g_win[i].hwnd && !g_win[i].parent) {
+            g_win[i].x = 0; g_win[i].y = 0;
+            g_win[i].w = w; g_win[i].h = h;
+        }
+    }
+    if (changed) TM_INFO("user32: synced client/window/metrics size to %dx%d", w, h);
 }
 /* Fill mode: the platform shows exactly one full-screen surface (Android), so a
  * top-level window always covers the screen - as if maximized without borders -
@@ -81,6 +92,7 @@ static void q_post(uint32_t hwnd, uint32_t msg, uint32_t wp, uint32_t lp) {
     pthread_mutex_unlock(&g_q_mu);
 }
 void tm_user32_client_size(int *w, int *h) {
+    if (g_render_w > 0 && g_render_h > 0) { *w = g_render_w; *h = g_render_h; return; }
     uint32_t hw = g_focus ? g_focus : g_win[0].hwnd;
     tm_window *win = win_get(hw);
     if (win) { *w = (int)win->w; *h = (int)win->h; } else { *w = g_screen_w; *h = g_screen_h; }
@@ -203,10 +215,16 @@ static void shim_SetWindowPos(void) {
     RET(1, 7);
 }
 static void put_rect(uint32_t r, int l, int t, int rr, int b) { wr32(r, (uint32_t)l); wr32(r + 4, (uint32_t)t); wr32(r + 8, (uint32_t)rr); wr32(r + 12, (uint32_t)b); }
-static void shim_GetClientRect(void) { tm_window *w = win_get(ARG(0)); if (!w) RET(0, 2); put_rect(ARG(1), 0, 0, w->w, w->h); RET(1, 2); }
+static void shim_GetClientRect(void) {
+    tm_window *w = win_get(ARG(0));
+    if (!w) RET(0, 2);
+    put_rect(ARG(1), 0, 0, w->parent ? w->w : active_w(), w->parent ? w->h : active_h());
+    RET(1, 2);
+}
 static void shim_GetWindowRect(void) {
     tm_window *w = win_get(ARG(0));
-    if (!w) { if (ARG(0) == 0x10000) { put_rect(ARG(1), 0, 0, g_screen_w, g_screen_h); RET(1, 2); } RET(0, 2); }
+    if (!w) { if (ARG(0) == 0x10000) { put_rect(ARG(1), 0, 0, active_w(), active_h()); RET(1, 2); } RET(0, 2); }
+    if (!w->parent) { put_rect(ARG(1), 0, 0, active_w(), active_h()); RET(1, 2); }
     put_rect(ARG(1), w->x, w->y, w->x + w->w, w->y + w->h); RET(1, 2);
 }
 static void shim_SetRect(void) { put_rect(ARG(0), (int)ARG(1), (int)ARG(2), (int)ARG(3), (int)ARG(4)); RET(1, 5); }
@@ -334,8 +352,8 @@ static void shim_GetIconInfo(void) { RET(0, 2); }
 /* ------------------------------------------------------------ display/system */
 static void shim_GetSystemMetrics(void) {
     switch (ARG(0)) {
-    case 0: case 78: RET(g_screen_w, 1);   /* SM_CXSCREEN / CXVIRTUALSCREEN */
-    case 1: case 79: RET(g_screen_h, 1);
+    case 0: case 78: RET(active_w(), 1);   /* SM_CXSCREEN / CXVIRTUALSCREEN */
+    case 1: case 79: RET(active_h(), 1);
     case 76: case 77: RET(0, 1);
     case 80: RET(1, 1);                    /* SM_CMONITORS */
     case 4: RET(23, 1);                    /* caption */
@@ -345,15 +363,15 @@ static void shim_GetSystemMetrics(void) {
 }
 static void shim_SystemParametersInfoW(void) {
     uint32_t action = ARG(0), pv = ARG(2);
-    if (action == 0x30 && pv) { put_rect(pv, 0, 0, g_screen_w, g_screen_h); RET(1, 4); } /* SPI_GETWORKAREA */
+    if (action == 0x30 && pv) { put_rect(pv, 0, 0, active_w(), active_h()); RET(1, 4); } /* SPI_GETWORKAREA */
     if (pv && action < 0x1000) { /* zero-fill unknown query outputs (BOOL/UINT) */ wr32(pv, 0); }
     RET(1, 4);
 }
 static void shim_MonitorFromWindow(void) { RET(0x7740, 2); }
 static void shim_GetMonitorInfoW(void) {
     uint32_t p = ARG(1);
-    put_rect(p + 4, 0, 0, g_screen_w, g_screen_h);
-    put_rect(p + 20, 0, 0, g_screen_w, g_screen_h);
+    put_rect(p + 4, 0, 0, active_w(), active_h());
+    put_rect(p + 20, 0, 0, active_w(), active_h());
     wr32(p + 36, 1);
     if (rd32(p) >= 104) tm_u2w("\\\\.\\DISPLAY1", p + 40, 32);
     RET(1, 2);

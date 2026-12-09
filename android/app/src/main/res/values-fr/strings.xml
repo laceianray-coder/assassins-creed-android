@@ -31,7 +31,7 @@
     <string name="drv_import_failed">"Échec de l\'importation du pilote : %1$s"</string>
     <string name="drv_import_no_so">"Aucun pilote Vulkan .so ARM64 valide trouvé dans la sélection."</string>
     <string name="set_fps">"Images par seconde"</string>
-    <string name="set_fps_vals">"30 fps (recommandé, comme l\'original)|60 fps (varie dans les foules)"</string>
+    <string name="set_fps_vals">"30 fps (recommandé, comme l\'original)|60 fps (varie dans les foules)|Illimité"</string>
     <string name="set_touch">"Commandes tactiles"</string>
     <string name="set_touch_vals">"automatique (sans manette)|toujours|désactivées"</string>
     <string name="set_log">"Journal au démarrage"</string>

@@ -66,8 +66,52 @@ static void fatal_hold(const char *why) {
 
 extern const char *acGetVulkanDriverSummary(void);
 extern const char *acGetDetectedGpu(void);
+extern int acVulkanSupportsBC(void);
+extern int acIsPanvkCustomDriver(void);
 static unsigned long g_ram_mb;
 static int g_dxvk_vram_mb;
+static int g_dxvk_evict;
+static int g_dxvk_aniso = 16;
+static int g_surface_w;
+static int g_surface_h;
+static int g_render_w;
+static int g_render_h;
+void ac_d3d9_set_render_size(unsigned w, unsigned h); /* gfx/d3d9/d3d9_glue.cpp */
+extern void ac_d3d9_set_cpu_textures(int on);         /* gfx/d3d9/d3d9_glue.cpp */
+
+static void apply_render_scale(void) {
+    if (g_surface_w <= 0 || g_surface_h <= 0) return;
+    const char *sc = getenv("AC_RENDER_SCALE");
+    int rw = 0, rh = 0;
+    if (!sc || !*sc || strcmp(sc, "auto") == 0) {
+        if (!acVulkanSupportsBC() && g_surface_h > 720) {
+            rh = 720;
+            rw = ((g_surface_w * 720 / g_surface_h) + 1) & ~1;
+        }
+    } else if (strcmp(sc, "720") == 0) {
+        if (g_surface_h > 720) {
+            rh = 720;
+            rw = ((g_surface_w * 720 / g_surface_h) + 1) & ~1;
+        }
+    } else if (strcmp(sc, "75") == 0) {
+        rw = (g_surface_w * 3 / 4) & ~1;
+        rh = (g_surface_h * 3 / 4) & ~1;
+    } else if (strcmp(sc, "50") == 0) {
+        rw = (g_surface_w / 2) & ~1;
+        rh = (g_surface_h / 2) & ~1;
+    }
+    if (rw >= 640 && rh >= 360 && rw < g_surface_w && rh < g_surface_h) {
+        g_render_w = rw;
+        g_render_h = rh;
+        ac_d3d9_set_render_size((unsigned)rw, (unsigned)rh);
+        __android_log_print(ANDROID_LOG_INFO, "ACRecomp",
+            "render scale '%s': %dx%d -> %dx%d", sc ? sc : "auto", g_surface_w, g_surface_h, rw, rh);
+    } else {
+        g_render_w = 0;
+        g_render_h = 0;
+        ac_d3d9_set_render_size(0, 0);
+    }
+}
 static void *boot(void *arg) {
     (void)arg;
     tm_path_set_roots(g_paths[1], g_paths[2], g_paths[3]);
@@ -75,14 +119,23 @@ static void *boot(void *arg) {
     g_logfile = fopen(lp, "w");
     TM_INFO("GPU: %s", acGetDetectedGpu());
     TM_INFO("%s", acGetVulkanDriverSummary());
-    TM_INFO("device RAM: %lu MB (DXVK maxAvailableMemory=%d MB, lowRamMode=%s)",
-            g_ram_mb, g_dxvk_vram_mb, (g_ram_mb > 0 && g_ram_mb <= 6656) ? "on" : "off");
+    if (g_render_w > 0 && g_render_h > 0) TM_INFO("render resolution target: %dx%d (screen %dx%d)", g_render_w, g_render_h, g_surface_w, g_surface_h);
+    TM_INFO("device RAM: %lu MB (DXVK maxAvailableMemory=%d MB, aniso=%dx, evictManaged=%s, textureCompressionBC=%d, lowRamMode=%s)",
+            g_ram_mb, g_dxvk_vram_mb, g_dxvk_aniso, g_dxvk_evict ? "on" : "off", acVulkanSupportsBC(),
+            (g_ram_mb > 0 && g_ram_mb <= 6656) ? "on" : "off");
     {
         char dp[1100]; snprintf(dp, sizeof dp, "%s/last_diag.txt", g_paths[2]);
         FILE *df = fopen(dp, "w");
         if (df) {
-            fprintf(df, "GPU: %s\n%s\nDevice RAM: %lu MB (DXVK maxAvailableMemory=%d MB)\n",
-                    acGetDetectedGpu(), acGetVulkanDriverSummary(), g_ram_mb, g_dxvk_vram_mb);
+            const char *atom = getenv("PANVK_ATOM_STRIDE");
+            const char *heap = getenv("PANVK_HEAP_MB");
+            fprintf(df, "GPU: %s\n%s\nDevice RAM: %lu MB (DXVK maxAvailableMemory=%d MB, aniso=%dx, evictManaged=%s, bc=%d)\n",
+                    acGetDetectedGpu(), acGetVulkanDriverSummary(), g_ram_mb, g_dxvk_vram_mb,
+                    g_dxvk_aniso, g_dxvk_evict ? "on" : "off", acVulkanSupportsBC());
+            if (acIsPanvkCustomDriver()) {
+                fprintf(df, "PanVK env: PANVK_ATOM_STRIDE=%s PANVK_HEAP_MB=%s\n",
+                        atom ? atom : "(auto)", heap ? heap : "(auto)");
+            }
             fclose(df);
         }
     }
@@ -97,35 +150,63 @@ JNIEXPORT void JNICALL Java_ch_plum_acrecomp_MainActivity_nativeStart(JNIEnv *en
     (void)c;
     jstring s[4] = { exe, game, user, temp };
     for (int i = 0; i < 4; i++) { const char *u = (*env)->GetStringUTFChars(env, s[i], NULL); snprintf(g_paths[i], 1024, "%s", u); (*env)->ReleaseStringUTFChars(env, s[i], u); }
-    /* Redirect stderr before loading the Vulkan driver so driver startup diagnostics
-     * (e.g. FristOneRR PanVK atom stride and GPU heap sizing) are captured in stderr.log. */
-
+    /* Redirect stderr before loading the Vulkan driver so driver startup logs
+     * (e.g. PanVK/Turnip diagnostics), DXVK, OpenAL Soft and C++ runtime errors are captured. */
+    { char ep[1100]; snprintf(ep, sizeof ep, "%s/stderr.log", g_paths[2]);
+      if (freopen(ep, "w", stderr)) setvbuf(stderr, NULL, _IOLBF, 0); }
     acLoadCustomVulkanDriver(g_paths[3]);
-    fflush(stderr);;
     /* DXVK writes its log and pipeline state cache next to the user data
      * (the process working directory is not writable on Android). */
     setenv("DXVK_LOG_PATH", g_paths[2], 1);
     setenv("DXVK_STATE_CACHE_PATH", g_paths[2], 1);
-    /* Image quality + unified-memory RAM tuning for Android (critical on 6 GB devices):
-     * - 16x anisotropic filtering (cheap on mobile GPUs)
-     * - evictManagedOnUnlock = True frees redundant system-RAM staging copies of D3DPOOL_MANAGED
-     *   textures/buffers on UMA phones, nearly halving graphics RAM during level loads
-     * - maxAvailableMemory scaled to host RAM instead of DXVK's 4096 MB default
-     * - cap shader compiler threads on <= 6 GB phones to prevent peak load-time OOM spikes.
-     * A dxvk.conf given for development (DXVK_CONFIG_FILE) takes its place. */
+    {
+        const char *hud = getenv("AC_DXVK_HUD");
+        if (hud && *hud && strcmp(hud, "off") != 0 && !getenv("DXVK_HUD")) {
+            setenv("DXVK_HUD", hud, 1);
+        }
+    }
+    /* Image quality + unified-memory RAM tuning for Android (critical on <=6 GB devices
+     * AND on GPUs/drivers lacking hardware textureCompressionBC where CPU DXT->RGBA8
+     * expansion multiplies texture VRAM usage by 4x-8x):
+     * - evictManagedOnUnlock = True frees redundant staging copies of D3DPOOL_MANAGED textures
+     * - numCompilerThreads = 2 caps shader compiler peak RAM during level loads. */
     {
         long pages = sysconf(_SC_PHYS_PAGES);
         long psize = sysconf(_SC_PAGESIZE);
         g_ram_mb = (pages > 0 && psize > 0) ? (unsigned long)(((uint64_t)pages * (uint64_t)psize) >> 20) : 0;
         g_dxvk_vram_mb = (g_ram_mb > 0 && g_ram_mb <= 6656) ? 512 : (g_ram_mb > 0 && g_ram_mb <= 8704) ? 1024 : 2048;
+        /* CPU-DXT fallback for drivers/hardware whose BC sampling is broken (Mali-G68 custom
+         * PanVK grey-screen): vk_driver.cpp sets AC_FORCE_CPU_TEXTURES=1 for the A54 combo;
+         * an explicit launcher env, or its absence, keeps the strict default off. */
+        if (!getenv("AC_FORCE_CPU_TEXTURES")) setenv("AC_FORCE_CPU_TEXTURES", "0", 0);
+        ac_d3d9_set_cpu_textures(strcmp(getenv("AC_FORCE_CPU_TEXTURES"), "1") == 0);
+        const char *vramEnv = getenv("AC_DXVK_MAX_VRAM_MB");
+        if (vramEnv && *vramEnv && strcmp(vramEnv, "auto") != 0) {
+            int req = atoi(vramEnv);
+            if (req >= 256 && req <= 4096) g_dxvk_vram_mb = req;
+        }
+        const char *anisoEnv = getenv("AC_DXVK_ANISO");
+        if (anisoEnv && *anisoEnv && strcmp(anisoEnv, "auto") != 0) {
+            int a = atoi(anisoEnv);
+            if (a >= 1 && a <= 16) g_dxvk_aniso = a;
+        } else {
+            g_dxvk_aniso = acVulkanSupportsBC() ? 16 : 4;
+        }
+        apply_render_scale();
+        const char *evictEnv = getenv("AC_DXVK_EVICT");
+        if (evictEnv && strcmp(evictEnv, "on") == 0) g_dxvk_evict = 1;
+        else if (evictEnv && strcmp(evictEnv, "off") == 0) g_dxvk_evict = 0;
+        else g_dxvk_evict = ((g_ram_mb > 0 && g_ram_mb <= 6656) || !acVulkanSupportsBC()) ? 1 : 0;
     }
     if (!getenv("DXVK_CONFIG_FILE")) {
         char cp[1100]; snprintf(cp, sizeof cp, "%s/dxvk-ac.conf", g_paths[2]);
         FILE *cf = fopen(cp, "w");
         if (cf) {
-            fprintf(cf, "d3d9.samplerAnisotropy = 16\n");
+            fprintf(cf, "d3d9.samplerAnisotropy = %d\n", g_dxvk_aniso);
             fprintf(cf, "d3d9.maxAvailableMemory = %d\n", g_dxvk_vram_mb);
-            if (g_ram_mb > 0 && g_ram_mb <= 6656) {
+            fprintf(cf, "d3d9.floatEmulation = Strict\n");
+            fprintf(cf, "d3d9.strictPow = True\n");
+            if (g_dxvk_evict) {
                 fprintf(cf, "d3d9.evictManagedOnUnlock = True\n");
                 fprintf(cf, "dxvk.numCompilerThreads = 2\n");
             }
@@ -133,10 +214,6 @@ JNIEXPORT void JNICALL Java_ch_plum_acrecomp_MainActivity_nativeStart(JNIEnv *en
             setenv("DXVK_CONFIG_FILE", cp, 1);
         }
     }
-    /* DXVK, OpenAL Soft and the C++ runtime report on stderr, which goes nowhere
-     * on Android: keep it next to the runtime log. */
-    { char ep[1100]; snprintf(ep, sizeof ep, "%s/stderr.log", g_paths[2]);
-      if (freopen(ep, "w", stderr)) setvbuf(stderr, NULL, _IOLBF, 0); }
     tm_log_sink = log_sink;
     tm_status_sink = status_sink;
     rumble_init(env, c);
@@ -182,6 +259,9 @@ JNIEXPORT void JNICALL Java_ch_plum_acrecomp_MainActivity_nativeSetSurface(JNIEn
     ANativeWindow *w = surface ? ANativeWindow_fromSurface(env, surface) : NULL;
     if (w) {
         int ww = ANativeWindow_getWidth(w), hh = ANativeWindow_getHeight(w);
+        g_surface_w = ww;
+        g_surface_h = hh;
+        if (g_paths[0][0]) apply_render_scale();
         tm_user32_set_screen(ww, hh);
         tm_user32_set_fill(1);          /* the game window is the whole surface */
         __android_log_print(ANDROID_LOG_INFO, "ACRecomp", "surface %dx%d", ww, hh);

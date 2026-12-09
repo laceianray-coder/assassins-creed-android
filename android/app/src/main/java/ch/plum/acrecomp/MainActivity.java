@@ -9,6 +9,8 @@ import android.net.Uri;
 import android.provider.OpenableColumns;
 import android.view.Gravity;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.util.TypedValue;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -67,10 +69,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     static native long[] nativeJitStats();
     static native int nativeClearJitCache(String dir);
 
-    private TextView status, log;
+    private TextView status, log, fpsBadge, gfxButton;
     private SurfaceView gameView;
     Surface surfaceHolderSurface() { return gameView != null ? gameView.getHolder().getSurface() : null; }
-    private View overlay;
+    private View overlay, gfxOverlay;
+    private LinearLayout gfxList;
+    private int lastFpsPresents = -1;
+    private long lastFpsNs;
+    private double lastFpsValue;
     private Launcher launcher;
     private SharedPreferences prefs;
     private volatile GameImporter importer;
@@ -176,14 +182,54 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         // Soft keyboard for the game's text fields (profile name): a small button top-right.
         textSink = new TextSink(this, (vk, down) -> nativeKey(vk, down));
         frame.addView(textSink, new FrameLayout.LayoutParams(1, 1));
+        // Top-left live FPS counter badge (zero Vulkan VRAM overhead)
+        fpsBadge = new TextView(this);
+        fpsBadge.setTextColor(Color.rgb(120, 230, 140));
+        fpsBadge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        fpsBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        fpsBadge.setPadding(20, 10, 20, 10);
+        GradientDrawable fpsBg = new GradientDrawable();
+        fpsBg.setColor(Color.argb(170, 10, 14, 22));
+        fpsBg.setCornerRadius(14);
+        fpsBg.setStroke(2, Color.argb(70, 255, 255, 255));
+        fpsBadge.setBackground(fpsBg);
+        fpsBadge.setVisibility(View.GONE);
+        FrameLayout.LayoutParams fpsLp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START);
+        fpsLp.setMargins(24, 18, 0, 0);
+        frame.addView(fpsBadge, fpsLp);
+
+        // Top-right toolbar: [GFX] in-game options button + keyboard button
+        LinearLayout topRightBar = new LinearLayout(this);
+        topRightBar.setOrientation(LinearLayout.HORIZONTAL);
+        topRightBar.setGravity(Gravity.CENTER_VERTICAL);
+        gfxButton = new TextView(this);
+        gfxButton.setText("GFX");
+        gfxButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        gfxButton.setTypeface(Typeface.DEFAULT_BOLD);
+        gfxButton.setTextColor(Launcher.ACCENT);
+        gfxButton.setPadding(22, 12, 22, 12);
+        GradientDrawable gfxBtnBg = new GradientDrawable();
+        gfxBtnBg.setColor(Color.argb(160, 14, 18, 28));
+        gfxBtnBg.setCornerRadius(14);
+        gfxBtnBg.setStroke(2, Color.argb(90, 255, 196, 0));
+        gfxButton.setBackground(gfxBtnBg);
+        gfxButton.setOnClickListener(v -> toggleGfxMenu());
+        gfxButton.setVisibility(View.GONE);
+        LinearLayout.LayoutParams gblp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        gblp.rightMargin = 10;
+        topRightBar.addView(gfxButton, gblp);
+
         kbdButton = new TextView(this);
         kbdButton.setText("\u2328");
         kbdButton.setTextSize(22);
         kbdButton.setTextColor(Color.argb(170, 255, 255, 255));
-        kbdButton.setPadding(28, 12, 28, 12);
+        kbdButton.setPadding(24, 10, 24, 10);
         kbdButton.setOnClickListener(v -> textSink.toggle());
         kbdButton.setVisibility(View.GONE);
-        frame.addView(kbdButton, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END));
+        topRightBar.addView(kbdButton);
+        FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END);
+        barLp.setMargins(0, 12, 12, 0);
+        frame.addView(topRightBar, barLp);
         current = this;
         ((android.hardware.input.InputManager) getSystemService(INPUT_SERVICE)).registerInputDeviceListener(
                 new android.hardware.input.InputManager.InputDeviceListener() {
@@ -265,6 +311,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         });
         frame.addView(launcher.root, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         launcher.root.setVisibility(started ? View.GONE : View.VISIBLE);
+        buildGfxOverlay(frame);
         setContentView(frame);
         immersive();
         refreshLauncher();
@@ -344,7 +391,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     // every third refresh = 40 fps; asking for 60 while hot gives a clean 60.
     private int thermalCapFps;
     void onThermal(int status) {
-        int cap = status >= android.os.PowerManager.THERMAL_STATUS_MODERATE && targetFps() > 60 ? 60 : 0;
+        int tf = targetFps();
+        int cap = status >= android.os.PowerManager.THERMAL_STATUS_MODERATE && (tf > 60 || tf == 0) ? 60 : 0;
         if (cap == thermalCapFps) return;
         thermalCapFps = cap;
         Log.i(TAG, "thermal status " + status + ": frame cap " + (cap > 0 ? cap + " fps" : "off"));
@@ -592,12 +640,20 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         started = true;
         launcher.root.setVisibility(View.GONE);
         kbdButton.setVisibility(View.VISIBLE);
+        gfxButton.setVisibility(View.VISIBLE);
+        updateFpsBadgeVisibility();
         overlay.setVisibility(View.VISIBLE);
         overlayPinned = overlayPinned || "1".equals(Launcher.get(prefs, "log"));
         // settings of the start screen; an "env" extra given at launch takes precedence
         String envs = getIntent().getStringExtra("env");
         envs = envs == null ? "" : ";" + envs + ";";
         if (!envs.contains(";TM_MAX_FPS=")) nativeSetEnv("TM_MAX_FPS", Launcher.get(prefs, "fps"));
+        if (!envs.contains(";AC_RENDER_SCALE=")) nativeSetEnv("AC_RENDER_SCALE", Launcher.get(prefs, "gfx_scale"));
+        if (!envs.contains(";AC_DXVK_ANISO=")) nativeSetEnv("AC_DXVK_ANISO", Launcher.get(prefs, "gfx_aniso"));
+        if (!envs.contains(";AC_DXVK_EVICT=")) nativeSetEnv("AC_DXVK_EVICT", Launcher.get(prefs, "gfx_evict"));
+        if (!envs.contains(";AC_DXVK_MAX_VRAM_MB=")) nativeSetEnv("AC_DXVK_MAX_VRAM_MB", Launcher.get(prefs, "gfx_vram"));
+        if (!envs.contains(";AC_PANVK_HEAP_MB=")) nativeSetEnv("AC_PANVK_HEAP_MB", Launcher.get(prefs, "panvk_heap"));
+        if (!envs.contains(";AC_DXVK_HUD=")) nativeSetEnv("AC_DXVK_HUD", Launcher.get(prefs, "dxvk_hud"));
         // AC_VSYNC defaults per Vulkan driver in vk_driver.cpp: MAILBOX (0) on Mesa Turnip
         // (avoids FIFO half-rate quantization), FIFO (1) on stock Qualcomm Adreno 830 / System driver.
         requestRefreshRate(surfaceHolderSurface());
@@ -631,6 +687,213 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 user.getAbsolutePath(), temp.getAbsolutePath());
     }
 
+    private void updateFpsBadgeVisibility() {
+        if (fpsBadge == null) return;
+        String mode = Launcher.get(prefs, "fps_hud");
+        boolean show = started && !"off".equals(mode);
+        fpsBadge.setVisibility(show ? View.VISIBLE : View.GONE);
+    }
+
+    private void updateFpsHud(int presents) {
+        if (fpsBadge == null) return;
+        String mode = Launcher.get(prefs, "fps_hud");
+        if (!started || "off".equals(mode) || presents <= 0) {
+            fpsBadge.setVisibility(View.GONE);
+            return;
+        }
+        fpsBadge.setVisibility(View.VISIBLE);
+        long now = SystemClock.elapsedRealtimeNanos();
+        if (lastFpsPresents < 0) {
+            lastFpsPresents = presents;
+            lastFpsNs = now;
+            fpsBadge.setText("-- FPS");
+            return;
+        }
+        long dt = now - lastFpsNs;
+        if (dt >= 500_000_000L) {
+            int dp = presents - lastFpsPresents;
+            if (dp >= 0) lastFpsValue = (dp * 1e9) / (double) dt;
+            lastFpsPresents = presents;
+            lastFpsNs = now;
+            int cap = targetFps();
+            String capStr = cap > 0 ? String.valueOf(cap) : "off";
+            if ("detailed".equals(mode)) {
+                double ms = lastFpsValue > 0.1 ? (1000.0 / lastFpsValue) : 0.0;
+                fpsBadge.setText(String.format(java.util.Locale.US, "%.1f FPS · %.1f ms · cap %s", lastFpsValue, ms, capStr));
+            } else {
+                fpsBadge.setText(String.format(java.util.Locale.US, "%.1f FPS", lastFpsValue));
+            }
+        }
+    }
+
+    private void buildGfxOverlay(FrameLayout frame) {
+        FrameLayout scrim = new FrameLayout(this);
+        scrim.setBackgroundColor(Color.argb(175, 4, 6, 10));
+        scrim.setVisibility(View.GONE);
+        scrim.setClickable(true);
+        scrim.setOnClickListener(v -> scrim.setVisibility(View.GONE));
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(36, 28, 36, 28);
+        card.setClickable(true);
+        GradientDrawable cardBg = new GradientDrawable();
+        cardBg.setColor(Color.rgb(16, 20, 30));
+        cardBg.setCornerRadius(24);
+        cardBg.setStroke(2, Color.argb(80, 255, 196, 0));
+        card.setBackground(cardBg);
+
+        TextView hdr = new TextView(this);
+        hdr.setText("IN-GAME GRAPHICS & PERFORMANCE");
+        hdr.setTextColor(Launcher.ACCENT);
+        hdr.setTypeface(Typeface.DEFAULT_BOLD);
+        hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        card.addView(hdr);
+
+        TextView sub = new TextView(this);
+        sub.setText("Top options apply instantly. DXVK / Resolution / PanVK options apply after Save & Restart.");
+        sub.setTextColor(Launcher.DIM);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        sub.setPadding(0, 6, 0, 14);
+        card.addView(sub);
+
+        ScrollView sv = new ScrollView(this);
+        gfxList = new LinearLayout(this);
+        gfxList.setOrientation(LinearLayout.VERTICAL);
+        sv.addView(gfxList, new FrameLayout.LayoutParams(-1, -2));
+        card.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setPadding(0, 16, 0, 0);
+        TextView restartBtn = makeGfxBtn("SAVE & RESTART APP", true, v -> restartAppForGraphics());
+        TextView closeBtn = makeGfxBtn("RESUME GAME", false, v -> scrim.setVisibility(View.GONE));
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(0, -2, 1f);
+        rlp.rightMargin = 12;
+        actions.addView(restartBtn, rlp);
+        actions.addView(closeBtn, new LinearLayout.LayoutParams(0, -2, 1f));
+        card.addView(actions);
+
+        FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(Math.min(Math.round(520 * getResources().getDisplayMetrics().density), Math.max(480, getResources().getDisplayMetrics().widthPixels - 64)), FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER);
+        clp.setMargins(32, 24, 32, 24);
+        scrim.addView(card, clp);
+        frame.addView(scrim, new FrameLayout.LayoutParams(-1, -1));
+        gfxOverlay = scrim;
+    }
+
+    private TextView makeGfxBtn(String label, boolean accent, View.OnClickListener l) {
+        TextView b = new TextView(this);
+        b.setText(label);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setTextColor(accent ? Color.rgb(16, 18, 24) : Launcher.TEXT);
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(20, 16, 20, 16);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(accent ? Launcher.ACCENT : Color.argb(45, 255, 255, 255));
+        bg.setCornerRadius(16);
+        b.setBackground(bg);
+        b.setOnClickListener(l);
+        return b;
+    }
+
+    private void addGfxCycleRow(String label, String key, String[] vals, String[] labels, Runnable onChanged) {
+        TextView row = new TextView(this);
+        row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        row.setTypeface(Typeface.DEFAULT_BOLD);
+        row.setTextColor(Launcher.TEXT);
+        row.setPadding(20, 14, 20, 14);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.argb(36, 255, 255, 255));
+        bg.setCornerRadius(14);
+        row.setBackground(bg);
+        Runnable refresh = () -> {
+            String cur = Launcher.get(prefs, key);
+            int idx = 0;
+            for (int i = 0; i < vals.length; i++) if (vals[i].equals(cur)) idx = i;
+            row.setText(label + ":  " + labels[idx]);
+        };
+        refresh.run();
+        row.setOnClickListener(v -> {
+            String cur = Launcher.get(prefs, key);
+            int idx = 0;
+            for (int i = 0; i < vals.length; i++) if (vals[i].equals(cur)) idx = i;
+            String next = vals[(idx + 1) % vals.length];
+            prefs.edit().putString(key, next).apply();
+            refresh.run();
+            if (onChanged != null) onChanged.run();
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = 8;
+        gfxList.addView(row, lp);
+    }
+
+    private void toggleGfxMenu() {
+        if (gfxOverlay == null) return;
+        if (gfxOverlay.getVisibility() == View.VISIBLE) {
+            gfxOverlay.setVisibility(View.GONE);
+            return;
+        }
+        gfxList.removeAllViews();
+        addGfxCycleRow("FPS Counter (Live)", "fps_hud",
+                new String[]{"fps", "off", "detailed"},
+                new String[]{"FPS", "Off", "FPS + Frame Time"},
+                this::updateFpsBadgeVisibility);
+        addGfxCycleRow("Frame Rate Limit (Live)", "fps",
+                new String[]{"30", "60", "0"},
+                new String[]{"30 fps (steady)", "60 fps", "Unlimited"},
+                () -> {
+                    int fps = targetFps();
+                    int cap = thermalCapFps > 0 ? Math.min(fps > 0 ? fps : thermalCapFps, thermalCapFps) : fps;
+                    nativeSetMaxFps(cap);
+                    requestRefreshRate(surfaceHolderSurface());
+                });
+        addGfxCycleRow("Touch Controls (Live)", "touch",
+                new String[]{"auto", "on", "off"},
+                new String[]{"Automatic", "Always On", "Off"},
+                this::updateTouchPad);
+        addGfxCycleRow("Log Overlay (Live)", "log",
+                new String[]{"0", "1"},
+                new String[]{"Off", "Show"},
+                () -> overlayPinned = "1".equals(Launcher.get(prefs, "log")));
+        addGfxCycleRow("Render Resolution (Restart)", "gfx_scale",
+                new String[]{"auto", "720", "75", "50", "100"},
+                new String[]{"Auto (720p non-BC)", "720p", "75%", "50%", "100% Native"},
+                null);
+        addGfxCycleRow("Anisotropic Filtering (Restart)", "gfx_aniso",
+                new String[]{"auto", "4", "8", "16", "1"},
+                new String[]{"Auto (4x non-BC)", "4x", "8x", "16x", "Off (1x)"},
+                null);
+        addGfxCycleRow("Evict Managed Textures (Restart)", "gfx_evict",
+                new String[]{"auto", "on", "off"},
+                new String[]{"Auto (on <=6.5GB/non-BC)", "Force On", "Off"},
+                null);
+        addGfxCycleRow("DXVK Max VRAM (Restart)", "gfx_vram",
+                new String[]{"auto", "512", "768", "1024"},
+                new String[]{"Auto", "512 MB", "768 MB", "1024 MB"},
+                null);
+        addGfxCycleRow("PanVK Heap Limit (Restart)", "panvk_heap",
+                new String[]{"auto", "2560", "3072"},
+                new String[]{"Auto (default)", "2560 MB (PanVK)", "3072 MB (PanVK)"},
+                null);
+        addGfxCycleRow("DXVK Native HUD (Restart)", "dxvk_hud",
+                new String[]{"off", "fps", "fps,memory"},
+                new String[]{"Off", "FPS", "FPS + Memory"},
+                null);
+        gfxOverlay.setVisibility(View.VISIBLE);
+    }
+
+    private void restartAppForGraphics() {
+        Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
+        if (launch != null) {
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            launch.putExtra("autostart", true);
+            startActivity(launch);
+        }
+        finishAndRemoveTask();
+        android.os.Process.killProcess(android.os.Process.myPid());
+    }
+
     void poll() {
         ui.postDelayed(() -> {
             if (started) {
@@ -644,9 +907,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 }
                 if (s != null && !s.isEmpty()) status.setText(s);
                 boolean stopped = s != null && (s.startsWith("Stopped") || s.startsWith("signal") || s.startsWith("Guest entry returned"));
-                boolean show = overlayPinned || stopped || nativePresentCount() == 0;
+                int presents = nativePresentCount();
+                boolean show = overlayPinned || stopped || presents == 0;
                 overlay.setVisibility(show ? View.VISIBLE : View.GONE);
                 if (show) { String t = nativeLogTail(); if (t != null) log.setText(t); }
+                updateFpsHud(presents);
             }
             poll();
         }, 300);
@@ -679,6 +944,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
         sb.append(")\n");
         sb.append("Settings: fps=").append(Launcher.get(prefs, "fps"))
+          .append(" hud=").append(Launcher.get(prefs, "fps_hud"))
+          .append(" scale=").append(Launcher.get(prefs, "gfx_scale"))
+          .append(" aniso=").append(Launcher.get(prefs, "gfx_aniso"))
+          .append(" evict=").append(Launcher.get(prefs, "gfx_evict"))
+          .append(" vram=").append(Launcher.get(prefs, "gfx_vram"))
+          .append(" panvkHeap=").append(Launcher.get(prefs, "panvk_heap"))
+          .append(" dxvkHud=").append(Launcher.get(prefs, "dxvk_hud"))
           .append(" lang=").append(Launcher.get(prefs, "lang"))
           .append(" touch=").append(Launcher.get(prefs, "touch"))
           .append(" driver=").append(Launcher.get(prefs, "driver")).append('\n');
@@ -964,6 +1236,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             return super.dispatchKeyEvent(e);
         }
         boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+        if (gfxOverlay != null && gfxOverlay.getVisibility() == View.VISIBLE) {
+            if ((code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE || code == KeyEvent.KEYCODE_BUTTON_B)
+                    && down && e.getRepeatCount() == 0) {
+                gfxOverlay.setVisibility(View.GONE);
+            }
+            return true;
+        }
         InputDevice dev = e.getDevice();
         int devSrc = (dev != null ? dev.getSources() : 0) | e.getSource();
         boolean fromPad = KeyEvent.isGamepadButton(code)
