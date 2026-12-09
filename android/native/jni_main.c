@@ -97,7 +97,11 @@ JNIEXPORT void JNICALL Java_ch_plum_acrecomp_MainActivity_nativeStart(JNIEnv *en
     (void)c;
     jstring s[4] = { exe, game, user, temp };
     for (int i = 0; i < 4; i++) { const char *u = (*env)->GetStringUTFChars(env, s[i], NULL); snprintf(g_paths[i], 1024, "%s", u); (*env)->ReleaseStringUTFChars(env, s[i], u); }
+    /* Redirect stderr before loading the Vulkan driver so driver startup diagnostics
+     * (e.g. FristOneRR PanVK atom stride and GPU heap sizing) are captured in stderr.log. */
+
     acLoadCustomVulkanDriver(g_paths[3]);
+    fflush(stderr);;
     /* DXVK writes its log and pipeline state cache next to the user data
      * (the process working directory is not writable on Android). */
     setenv("DXVK_LOG_PATH", g_paths[2], 1);
