@@ -84,16 +84,16 @@ void copyLockBack(uint32_t address,uint32_t subresource){
         auto& texture=*data.compressed.texture;auto& raw=texture.bytes(data.compressed.face,data.compressed.level);
         uint32_t offset=(data.rectangle.top/4)*data.pitch+(data.rectangle.left/4)*texture.blockBytes();
         for(uint32_t row=0;row<data.rows;++row)std::memcpy(raw.data()+offset+row*data.pitch,static_cast<const uint8_t*>(pointer(data.guest))+row*data.pitch,data.rowBytes);
-        // The native A8B8G8R8 surface was locked at the rectangle's top-left (D3DLOCKED_RECT
-        // pBits semantics), so back out its base first. Rewrite the WHOLE mip from a full-mip
-        // decode rather than only the locked rectangle: with partial (block-aligned) locks the
-        // region outside this unlock would otherwise keep the uninitialised CreateTexture memory
-        // (stale/garbage), because the earlier code wrote only the locked rect back.
+        // Decode the locked block-aligned rectangle directly into data.native (which D3DLOCKED_RECT
+        // already anchors at (rectangle.left, rectangle.top)), avoiding a multi-MB heap allocation and
+        // redundant full-mip memcpy on every streaming UnlockRect.
         uint32_t width=texture.mipWidth(data.compressed.level),height=texture.mipHeight(data.compressed.level);
-        auto pixels=decodeDXT(texture.mode(),width,height,raw.data(),raw.size());
-        uint8_t* mipBase=static_cast<uint8_t*>(data.native)-data.rectangle.top*data.nativePitch-data.rectangle.left*4;
-        for(uint32_t row=0;row<height;++row)
-            std::memcpy(mipBase+row*data.nativePitch,pixels.data()+size_t(row)*width*4,width*4);
+        uint32_t rectW=static_cast<uint32_t>(data.rectangle.right-data.rectangle.left);
+        uint32_t rectH=static_cast<uint32_t>(data.rectangle.bottom-data.rectangle.top);
+        decodeDXTRegionInto(texture.mode(),width,height,raw.data(),raw.size(),
+                            static_cast<uint32_t>(data.rectangle.left),
+                            static_cast<uint32_t>(data.rectangle.top),
+                            rectW,rectH,static_cast<uint8_t*>(data.native),data.nativePitch);
     }
     if(data.buffer)lockStats.ns+=lockClock()-t0;
 }

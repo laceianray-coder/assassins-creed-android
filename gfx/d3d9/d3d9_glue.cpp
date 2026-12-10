@@ -73,7 +73,7 @@ static void adpf_report(uint64_t work_ns, int target_fps) {
     static target_fn fn_target = nullptr;
     static report_fn fn_report = nullptr;
     static int64_t cur_target = 0;
-    int64_t want = (target_fps > 0 && target_fps < 60) ? (1000000000ll / target_fps) : 16666666ll;
+    int64_t want = (target_fps > 0 && target_fps <= 120) ? (1000000000ll / target_fps) : 16666666ll;
     if (!init) {
         init = 1;
         auto get_mgr = reinterpret_cast<get_mgr_fn>(dlsym(RTLD_DEFAULT, "APerformanceHint_getManager"));
@@ -132,14 +132,20 @@ static void after_present() {
     if (last_cpu_ns > 0) adpf_report(last_cpu_ns, limit);
 #endif
     static int vsync = -1; if (vsync < 0) { const char* e = getenv("AC_VSYNC"); vsync = e && *e == '1'; }
-    if (limit <= 0 || (vsync && limit >= 60)) return;  /* vsync paces 60 fps itself; 30 fps adds the limiter */
+    if (limit <= 0 || (vsync && limit >= 60)) return;  /* vsync paces 60 fps itself; 30/40/45 fps add the limiter */
     using clk = std::chrono::steady_clock;
+    static int prev_limit = -1;
     static clk::time_point next = clk::now();
     auto period = std::chrono::nanoseconds(1000000000ll / limit);
     auto now = clk::now();
+    if (limit != prev_limit) { next = now; prev_limit = limit; }
     next += period;
     if (next < now - period) next = now;          /* far behind: do not try to catch up */
-    if (next > now) { TM_BLOCKING_BEGIN(); std::this_thread::sleep_until(next); TM_BLOCKING_END(); }
+    if (next > now) {
+        TM_BLOCKING_BEGIN(); std::this_thread::sleep_until(next); TM_BLOCKING_END();
+        /* Measure next frame's CPU work + ADPF budget after limiter sleep, not including idle sleep. */
+        ft_prev_end = ft_now();
+    }
 }
 extern "C" uint32_t tm_gfx_present_count(void) { return g_presents.load(); }
 extern "C" void tm_gfx_set_max_fps(int fps) { g_max_fps = fps; }

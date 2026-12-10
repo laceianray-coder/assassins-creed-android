@@ -236,7 +236,7 @@ final class Launcher {
     static final String[] SETTING_VALS = {
             "English|German|French|Italian|Spanish",
             "auto|turnip|system",
-            "30|60|0",
+            "30|40|45|60|0",
             "fps|off|detailed",
             "auto|720|75|50|100",
             "auto|4|8|16|1",

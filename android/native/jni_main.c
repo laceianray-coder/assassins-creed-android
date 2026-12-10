@@ -79,12 +79,21 @@ static int g_render_h;
 void ac_d3d9_set_render_size(unsigned w, unsigned h); /* gfx/d3d9/d3d9_glue.cpp */
 extern void ac_d3d9_set_cpu_textures(int on);         /* gfx/d3d9/d3d9_glue.cpp */
 
+static int ac_cpu_textures_enabled(void) {
+    const char *e = getenv("AC_FORCE_CPU_TEXTURES");
+    return e && strcmp(e, "1") == 0;
+}
+
+static int ac_effective_bc(void) {
+    return acVulkanSupportsBC() && !ac_cpu_textures_enabled();
+}
+
 static void apply_render_scale(void) {
     if (g_surface_w <= 0 || g_surface_h <= 0) return;
     const char *sc = getenv("AC_RENDER_SCALE");
     int rw = 0, rh = 0;
     if (!sc || !*sc || strcmp(sc, "auto") == 0) {
-        if (!acVulkanSupportsBC() && g_surface_h > 720) {
+        if (!ac_effective_bc() && g_surface_h > 720) {
             rh = 720;
             rw = ((g_surface_w * 720 / g_surface_h) + 1) & ~1;
         }
@@ -120,8 +129,8 @@ static void *boot(void *arg) {
     TM_INFO("GPU: %s", acGetDetectedGpu());
     TM_INFO("%s", acGetVulkanDriverSummary());
     if (g_render_w > 0 && g_render_h > 0) TM_INFO("render resolution target: %dx%d (screen %dx%d)", g_render_w, g_render_h, g_surface_w, g_surface_h);
-    TM_INFO("device RAM: %lu MB (DXVK maxAvailableMemory=%d MB, aniso=%dx, evictManaged=%s, textureCompressionBC=%d, lowRamMode=%s)",
-            g_ram_mb, g_dxvk_vram_mb, g_dxvk_aniso, g_dxvk_evict ? "on" : "off", acVulkanSupportsBC(),
+    TM_INFO("device RAM: %lu MB (DXVK maxAvailableMemory=%d MB, aniso=%dx, evictManaged=%s, textureCompressionBC=%d, cpuTextures=%d, lowRamMode=%s)",
+            g_ram_mb, g_dxvk_vram_mb, g_dxvk_aniso, g_dxvk_evict ? "on" : "off", acVulkanSupportsBC(), ac_cpu_textures_enabled(),
             (g_ram_mb > 0 && g_ram_mb <= 6656) ? "on" : "off");
     {
         char dp[1100]; snprintf(dp, sizeof dp, "%s/last_diag.txt", g_paths[2]);
@@ -129,9 +138,9 @@ static void *boot(void *arg) {
         if (df) {
             const char *atom = getenv("PANVK_ATOM_STRIDE");
             const char *heap = getenv("PANVK_HEAP_MB");
-            fprintf(df, "GPU: %s\n%s\nDevice RAM: %lu MB (DXVK maxAvailableMemory=%d MB, aniso=%dx, evictManaged=%s, bc=%d)\n",
+            fprintf(df, "GPU: %s\n%s\nDevice RAM: %lu MB (DXVK maxAvailableMemory=%d MB, aniso=%dx, evictManaged=%s, bc=%d, cpuTex=%d)\n",
                     acGetDetectedGpu(), acGetVulkanDriverSummary(), g_ram_mb, g_dxvk_vram_mb,
-                    g_dxvk_aniso, g_dxvk_evict ? "on" : "off", acVulkanSupportsBC());
+                    g_dxvk_aniso, g_dxvk_evict ? "on" : "off", acVulkanSupportsBC(), ac_cpu_textures_enabled());
             if (acIsPanvkCustomDriver()) {
                 fprintf(df, "PanVK env: PANVK_ATOM_STRIDE=%s PANVK_HEAP_MB=%s\n",
                         atom ? atom : "(auto)", heap ? heap : "(auto)");
@@ -190,13 +199,13 @@ JNIEXPORT void JNICALL Java_ch_plum_acrecomp_MainActivity_nativeStart(JNIEnv *en
             int a = atoi(anisoEnv);
             if (a >= 1 && a <= 16) g_dxvk_aniso = a;
         } else {
-            g_dxvk_aniso = acVulkanSupportsBC() ? 16 : 4;
+            g_dxvk_aniso = ac_effective_bc() ? 16 : 4;
         }
         apply_render_scale();
         const char *evictEnv = getenv("AC_DXVK_EVICT");
         if (evictEnv && strcmp(evictEnv, "on") == 0) g_dxvk_evict = 1;
         else if (evictEnv && strcmp(evictEnv, "off") == 0) g_dxvk_evict = 0;
-        else g_dxvk_evict = ((g_ram_mb > 0 && g_ram_mb <= 6656) || !acVulkanSupportsBC()) ? 1 : 0;
+        else g_dxvk_evict = ((g_ram_mb > 0 && g_ram_mb <= 6656) || !ac_effective_bc()) ? 1 : 0;
     }
     if (!getenv("DXVK_CONFIG_FILE")) {
         char cp[1100]; snprintf(cp, sizeof cp, "%s/dxvk-ac.conf", g_paths[2]);
@@ -206,9 +215,9 @@ JNIEXPORT void JNICALL Java_ch_plum_acrecomp_MainActivity_nativeStart(JNIEnv *en
             fprintf(cf, "d3d9.maxAvailableMemory = %d\n", g_dxvk_vram_mb);
             fprintf(cf, "d3d9.floatEmulation = Strict\n");
             fprintf(cf, "d3d9.strictPow = True\n");
+            fprintf(cf, "dxvk.numCompilerThreads = 2\n");
             if (g_dxvk_evict) {
                 fprintf(cf, "d3d9.evictManagedOnUnlock = True\n");
-                fprintf(cf, "dxvk.numCompilerThreads = 2\n");
             }
             fclose(cf);
             setenv("DXVK_CONFIG_FILE", cp, 1);
@@ -265,13 +274,19 @@ JNIEXPORT void JNICALL Java_ch_plum_acrecomp_MainActivity_nativeSetSurface(JNIEn
         tm_user32_set_screen(ww, hh);
         tm_user32_set_fill(1);          /* the game window is the whole surface */
         __android_log_print(ANDROID_LOG_INFO, "ACRecomp", "surface %dx%d", ww, hh);
-        /* Ask for a steady 60 Hz (TM_REFRESH_HZ to change, 0 = leave it to the system):
-         * in motion the game renders 60-75 frames per second on this class of device,
-         * which a 120 Hz mode would show with uneven pacing. API 30+, looked up at run time. */
+        /* Match SurfaceFlinger's frame rate hint to the configured FPS cap (or TM_REFRESH_HZ),
+         * instead of clobbering 30/40/45 fps back to 60 Hz on adaptive 60/120 Hz panels. */
         int32_t (*set_rate)(ANativeWindow *, float, int8_t) = (int32_t (*)(ANativeWindow *, float, int8_t))dlsym(RTLD_DEFAULT, "ANativeWindow_setFrameRate");
         const char *hz = getenv("TM_REFRESH_HZ");
-        float rate = hz && *hz ? (float)atof(hz) : 60.0f;
-        if (set_rate && rate > 0) set_rate(w, rate, 0 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT */);
+        float rate = 0.0f;
+        if (hz && *hz) {
+            rate = (float)atof(hz);
+        } else {
+            const char *mf = getenv("TM_MAX_FPS");
+            int target = (mf && *mf) ? atoi(mf) : 60;
+            rate = (target > 0 && target <= 120) ? (float)target : 120.0f;
+        }
+        if (set_rate && rate > 0.0f) set_rate(w, rate, 0 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT */);
     }
     ac_d3d9_set_window(w, w != NULL);               /* the DXVK window glue takes its own reference */
     if (w) ANativeWindow_release(w);

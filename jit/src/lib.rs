@@ -18,6 +18,7 @@ use crate::arena::{CodeTable, WxArena};
 use crate::cache::{DiskCache, FLAG_EH_BODY};
 use crate::cpu::{AcJitFn, RecompCpu};
 use crate::decoder::MappedPe32;
+use crate::lower::JitScratch;
 use core::ffi::{c_char, CStr};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -38,7 +39,7 @@ struct JitEngine {
     main_table: CodeTable,
     eh_body_table: CodeTable,
     arena: WxArena,
-    compile_lock: Mutex<()>,
+    compile_scratch: Mutex<JitScratch>,
     cache: RwLock<Option<DiskCache>>,
     compiled_count: AtomicU64,
     cached_count: AtomicU64,
@@ -52,7 +53,7 @@ impl JitEngine {
             main_table: CodeTable::new(),
             eh_body_table: CodeTable::new(),
             arena: WxArena::new(),
-            compile_lock: Mutex::new(()),
+            compile_scratch: Mutex::new(JitScratch::new()),
             cache: RwLock::new(None),
             compiled_count: AtomicU64::new(0),
             cached_count: AtomicU64::new(0),
@@ -78,7 +79,7 @@ impl JitEngine {
             return Some(f);
         }
 
-        let _guard = self.compile_lock.lock().unwrap();
+        let mut scratch = self.compile_scratch.lock().unwrap();
         if let Some(f) = table.get(target) {
             return Some(f);
         }
@@ -96,7 +97,7 @@ impl JitEngine {
         };
         drop(eh_set);
 
-        let compiled = match lower::compile_function(&decoded) {
+        let compiled = match lower::compile_function_with_scratch(&decoded, &mut scratch) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("ac_jit compile_err target=0x{target:08x} err={e}");

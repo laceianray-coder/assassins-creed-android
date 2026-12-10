@@ -1,24 +1,19 @@
-# Clean-room Lazy JIT ARM64 Android APK builder (ZERO copyrighted game files, ZERO secrets).
-#
-# Builds the clean-room Lazy JIT APK (`AssassinsCreed-Android-<ver>-lazy.apk`) containing ONLY
-# open-source engine code (Rust iced-x86 + Cranelift ARM64 JIT, custom Win32/DirectSound/XInput
-# runtime, DXVK-Native D3D9->Vulkan, and localized Android Launcher UI). Users supply their own
-# legally owned GOG Assassin's Creed: Director's Cut 1.02 folder or ZIP on device at runtime.
 name: Build Lazy JIT APK (Clean-Room)
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
   workflow_dispatch:
     inputs:
       publish_release:
-        description: 'Also publish/update a GitHub Release tag with the clean-room Lazy APK'
-        type: boolean
+        description: 'Also publish a GitHub Release with the APK'
         required: false
-        default: false
+        default: 'false'
+        type: boolean
       release_tag:
-        description: 'Release tag name when publish_release=true (e.g. v0.5.0-lazy)'
+        description: 'Release tag when publish_release=true (e.g. v0.5.0-lazy)'
         required: false
         default: 'v0.5.0-lazy'
 
@@ -31,17 +26,12 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
-        
-      - name: Apply A54 PanVK and GFX Menu patch
-        run: |
-          ls -la
-          git apply --verbose a54-perf.patch
-          rm -f a54-perf.patch
-        
+        uses: actions/checkout@v7
 
-      - name: Run clean-tree audit (zero copyrighted game bytes)
-        run: python3 tools/audit_clean_tree.py
+      - name: Run clean-tree audit and XML validation (zero copyrighted game bytes)
+        run: |
+          python3 tools/audit_clean_tree.py
+          python3 -c 'import glob, xml.etree.ElementTree as ET; [ET.parse(p) for p in glob.glob("android/app/src/main/res/values*/strings.xml")]; print("XML check passed")'
 
       - name: Free runner disk space
         run: |
@@ -56,7 +46,7 @@ jobs:
           cat out/SHA256SUMS.txt
 
       - name: Upload Lazy JIT APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: assassins-creed-android-lazy-apk
           path: |

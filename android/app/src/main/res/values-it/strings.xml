@@ -31,7 +31,7 @@
     <string name="drv_import_failed">"Importazione driver non riuscita: %1$s"</string>
     <string name="drv_import_no_so">"Nessun driver Vulkan .so ARM64 valido trovato nella selezione."</string>
     <string name="set_fps">"Fotogrammi al secondo"</string>
-    <string name="set_fps_vals">"30 fps (consigliato, come l\'originale)|60 fps (varia nella folla)|Illimitato"</string>
+    <string name="set_fps_vals">"30 fps (consigliato, come l\'originale)|40 fps (120 Hz, fluido)|45 fps (120 Hz)|60 fps (varia nella folla)|Illimitato"</string>
     <string name="set_touch">"Comandi touch"</string>
     <string name="set_touch_vals">"automatico (senza controller)|sempre|disattivati"</string>
     <string name="set_log">"Log all\'avvio"</string>

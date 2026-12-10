@@ -147,10 +147,23 @@ static std::string getSysProp(const char* name) {
     return len > 0 ? std::string(val, static_cast<size_t>(len)) : std::string{};
 }
 
+static bool isGalaxyA54Exynos1380();
+
 static bool isPanvkDriverSelection(const std::string& drvDir, const std::string& drvLib, const char* extName) {
-    return containsInsensitive(drvLib, "panfrost") || containsInsensitive(drvLib, "panvk")
+    if (containsInsensitive(drvLib, "panfrost") || containsInsensitive(drvLib, "panvk")
+        || containsInsensitive(drvLib, "panthor") || containsInsensitive(drvLib, "fristone")
         || containsInsensitive(drvDir, "panvk")
-        || (extName && (containsInsensitive(extName, "panvk") || containsInsensitive(extName, "panfrost")));
+        || (extName && (containsInsensitive(extName, "panvk")
+            || containsInsensitive(extName, "panfrost")
+            || containsInsensitive(extName, "panthor")
+            || containsInsensitive(extName, "fristone")))) {
+        return true;
+    }
+    if (isGalaxyA54Exynos1380()) {
+        return containsInsensitive(drvLib, "mali") || containsInsensitive(drvLib, "valhall")
+            || (extName && (containsInsensitive(extName, "mali") || containsInsensitive(extName, "valhall")));
+    }
+    return false;
 }
 
 static bool isGalaxyA54Exynos1380() {
@@ -236,9 +249,7 @@ extern "C" void acLoadCustomVulkanDriver(const char* tempDir) {
     }
 
     if (!drvDir.empty() && drvDir.back() != '/') drvDir += '/';
-    bool isPanvkCustom = isCustom && isPanvkDriverSelection(drvDir, drvLib, extName);
-    g_vk_is_panvk_custom = isPanvkCustom ? 1 : 0;
-    if (isPanvkCustom) {
+    auto applyPanvkA54Env = []() {
         if (isGalaxyA54Exynos1380()) {
             setenv("PANVK_ATOM_STRIDE", "56", 0);
             __android_log_print(ANDROID_LOG_INFO, "ACRecomp",
@@ -248,7 +259,7 @@ extern "C" void acLoadCustomVulkanDriver(const char* tempDir) {
             // If this driver's BC sampling is broken the screen goes grey while menus (RGBA)
             // render. Default to the correct CPU DXT->RGBA8 fallback on this combo; an explicit
             // AC_FORCE_CPU_TEXTURES=0 in the launcher env overrides (setenv(...,0) skips if set).
-            if (!getenv("AC_FORCE_CPU_TEXTURES")) setenv("AC_FORCE_CPU_TEXTURES", "1", 0);
+            if (!std::getenv("AC_FORCE_CPU_TEXTURES")) setenv("AC_FORCE_CPU_TEXTURES", "1", 0);
         }
         const char* heapMb = std::getenv("AC_PANVK_HEAP_MB");
         if (heapMb && *heapMb && std::strcmp(heapMb, "auto") != 0) {
@@ -257,6 +268,11 @@ extern "C" void acLoadCustomVulkanDriver(const char* tempDir) {
                 "PanVK custom heap: PANVK_HEAP_MB=%s",
                 std::getenv("PANVK_HEAP_MB") ? std::getenv("PANVK_HEAP_MB") : "(unset)");
         }
+    };
+    bool isPanvkCustom = isCustom && isPanvkDriverSelection(drvDir, drvLib, extName);
+    g_vk_is_panvk_custom = isPanvkCustom ? 1 : 0;
+    if (isPanvkCustom) {
+        applyPanvkA54Env();
     }
     void* h = adrenotools_open_libvulkan(RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM,
         tempDir && *tempDir ? tempDir : nullptr, hooks.c_str(), drvDir.c_str(), drvLib.c_str(), nullptr, nullptr);
@@ -277,6 +293,13 @@ extern "C" void acLoadCustomVulkanDriver(const char* tempDir) {
                 setSummary("Vulkan driver: System fallback (Turnip hook fell back to '%s', gpu='%s')",
                     devName.empty() ? drvLib.c_str() : devName.c_str(), detectedGpu.c_str());
                 return;
+            }
+            if (isCustom && !isPanvkCustom && (containsInsensitive(devName, "panvk")
+                    || containsInsensitive(devName, "panfrost")
+                    || (isGalaxyA54Exynos1380() && (containsInsensitive(devName, "mali") || containsInsensitive(devName, "mesa"))))) {
+                isPanvkCustom = true;
+                g_vk_is_panvk_custom = 1;
+                applyPanvkA54Env();
             }
             dxvkAndroidSetInstanceProcAddr(fn);
             setenv("AC_VSYNC", "0", 0);

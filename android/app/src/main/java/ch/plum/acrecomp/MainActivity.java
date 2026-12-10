@@ -396,7 +396,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         if (cap == thermalCapFps) return;
         thermalCapFps = cap;
         Log.i(TAG, "thermal status " + status + ": frame cap " + (cap > 0 ? cap + " fps" : "off"));
-        if (started) { nativeSetMaxFps(cap); requestRefreshRate(surfaceHolderSurface()); }
+        if (started) { nativeSetMaxFps(cap > 0 ? cap : tf); requestRefreshRate(surfaceHolderSurface()); }
     }
 
     void requestRefreshRate(Surface surface) {
@@ -405,13 +405,25 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         if (thermalCapFps > 0) fps = Math.min(fps, thermalCapFps);
         try {
             android.view.Display d = getWindowManager().getDefaultDisplay();
-            android.view.Display.Mode cur = d.getMode(), best = null;
+            android.view.Display.Mode cur = d.getMode(), bestExact = null, bestFallback = null;
+            boolean preferHighDivisor = (fps > 0 && fps < 60 && (60 % fps) != 0); // e.g. 40/45 fps: 120 Hz beats 60 Hz judder
             for (android.view.Display.Mode m : d.getSupportedModes()) {
                 if (m.getPhysicalWidth() != cur.getPhysicalWidth() || m.getPhysicalHeight() != cur.getPhysicalHeight()) continue;
                 float r = m.getRefreshRate();
                 if (r + 1f < fps) continue;                       // too slow for the target
-                if (best == null || r < best.getRefreshRate()) best = m;   // the slowest that is fast enough
+                boolean exactMul = (fps > 0) && Math.abs(r - Math.round(r / fps) * fps) < 1.5f;
+                if (exactMul && (bestExact == null || r < bestExact.getRefreshRate()))
+                    bestExact = m;
+                if (bestFallback == null) {
+                    bestFallback = m;
+                } else if (preferHighDivisor) {
+                    float br = bestFallback.getRefreshRate();
+                    if (r <= 121f && (br > 121f || r > br)) bestFallback = m;
+                } else if (r < bestFallback.getRefreshRate()) {
+                    bestFallback = m;
+                }
             }
+            android.view.Display.Mode best = bestExact != null ? bestExact : bestFallback;
             if (best != null) {
                 WindowManager.LayoutParams lp = getWindow().getAttributes();
                 if (lp.preferredDisplayModeId != best.getModeId()) {
@@ -840,8 +852,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 new String[]{"FPS", "Off", "FPS + Frame Time"},
                 this::updateFpsBadgeVisibility);
         addGfxCycleRow("Frame Rate Limit (Live)", "fps",
-                new String[]{"30", "60", "0"},
-                new String[]{"30 fps (steady)", "60 fps", "Unlimited"},
+                new String[]{"30", "40", "45", "60", "0"},
+                new String[]{"30 fps (steady)", "40 fps (120 Hz)", "45 fps", "60 fps", "Unlimited"},
                 () -> {
                     int fps = targetFps();
                     int cap = thermalCapFps > 0 ? Math.min(fps > 0 ? fps : thermalCapFps, thermalCapFps) : fps;

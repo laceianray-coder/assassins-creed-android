@@ -6,9 +6,10 @@ use crate::cpu::AcJitFn;
 use crate::helpers::HELPER_COUNT;
 use crate::lower::{patch_relocs, CompiledCode};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex};
+use std::thread;
 
 const CACHE_MAGIC: &[u8; 8] = b"ACJIT005";
 const CACHE_VERSION: u32 = 5;
@@ -18,7 +19,21 @@ pub const FLAG_EH_BODY: u32 = 1;
 
 pub struct DiskCache {
     path: PathBuf,
-    writer: Mutex<Option<File>>,
+    tx: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
+    handle: Mutex<Option<thread::JoinHandle<()>>>,
+}
+
+impl Drop for DiskCache {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.tx.lock() {
+            *guard = None;
+        }
+        if let Ok(mut guard) = self.handle.lock() {
+            if let Some(h) = guard.take() {
+                let _ = h.join();
+            }
+        }
+    }
 }
 
 impl DiskCache {
@@ -150,22 +165,44 @@ impl DiskCache {
             valid_len
         );
 
+        let (tx, handle) = if let Some(file) = writer {
+            let (tx, rx) = mpsc::channel::<Vec<u8>>();
+            match thread::Builder::new()
+                .name("ac-jit-cache".into())
+                .spawn(move || {
+                    let mut bw = BufWriter::with_capacity(64 * 1024, file);
+                    while let Ok(buf) = rx.recv() {
+                        if bw.write_all(&buf).is_err() {
+                            break;
+                        }
+                        while let Ok(more) = rx.try_recv() {
+                            if bw.write_all(&more).is_err() {
+                                return;
+                            }
+                        }
+                        if bw.flush().is_err() {
+                            break;
+                        }
+                    }
+                }) {
+                Ok(h) => (Some(tx), Some(h)),
+                Err(_) => (None, None),
+            }
+        } else {
+            (None, None)
+        };
+
         (
             Some(Self {
                 path,
-                writer: Mutex::new(writer),
+                tx: Mutex::new(tx),
+                handle: Mutex::new(handle),
             }),
             loaded,
         )
     }
 
     pub fn append(&self, va: u32, flags: u32, unpatched: &CompiledCode) {
-        let Ok(mut guard) = self.writer.lock() else {
-            return;
-        };
-        let Some(ref mut f) = *guard else {
-            return;
-        };
         let mut buf = Vec::with_capacity(20 + unpatched.relocs.len() * 8 + unpatched.bytes.len());
         buf.extend_from_slice(&RECORD_MAGIC.to_le_bytes());
         buf.extend_from_slice(&va.to_le_bytes());
@@ -178,8 +215,13 @@ impl DiskCache {
             buf.extend_from_slice(&0u16.to_le_bytes());
         }
         buf.extend_from_slice(&unpatched.bytes);
-        if f.write_all(&buf).is_err() {
-            *guard = None;
+        let Ok(mut guard) = self.tx.lock() else {
+            return;
+        };
+        if let Some(ref sender) = *guard {
+            if sender.send(buf).is_err() {
+                *guard = None;
+            }
         }
     }
 

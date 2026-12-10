@@ -64,6 +64,18 @@ fn host_isa() -> &'static dyn cranelift_codegen::isa::TargetIsa {
             let _ = isa_builder.enable("has_sse42");
             let _ = isa_builder.enable("has_popcnt");
         }
+        #[cfg(all(target_arch = "aarch64", target_os = "android"))]
+        {
+            const HWCAP_ATOMICS: libc::c_ulong = 1 << 8;
+            const HWCAP_ASIMDDP: libc::c_ulong = 1 << 20;
+            let hwcap = unsafe { libc::getauxval(libc::AT_HWCAP) };
+            if (hwcap & HWCAP_ATOMICS) != 0 {
+                let _ = isa_builder.enable("has_lse");
+            }
+            if (hwcap & HWCAP_ASIMDDP) != 0 {
+                let _ = isa_builder.enable("has_dotprod");
+            }
+        }
         let flags = settings::Flags::new(fb);
         isa_builder
             .finish(flags)
@@ -2638,24 +2650,48 @@ pub fn aarch64_android_isa() -> &'static dyn cranelift_codegen::isa::TargetIsa {
     .as_ref()
 }
 
-/// Compile a decoded x86-32 CFG into position-independent relocatable machine code for `isa`.
-pub fn compile_function_for_isa(
+/// Reusable Cranelift compilation buffers to avoid per-function heap allocations.
+pub struct JitScratch {
+    ctx: Context,
+    fb_ctx: Option<FunctionBuilderContext>,
+}
+
+impl JitScratch {
+    pub fn new() -> Self {
+        Self {
+            ctx: Context::new(),
+            fb_ctx: Some(FunctionBuilderContext::new()),
+        }
+    }
+}
+
+impl Default for JitScratch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Compile a decoded x86-32 CFG into position-independent relocatable machine code for `isa`,
+/// reusing Cranelift IR/regalloc scratch buffers across calls.
+pub fn compile_function_for_isa_with_scratch(
     decoded: &DecodedFunction,
     isa: &dyn cranelift_codegen::isa::TargetIsa,
+    scratch: &mut JitScratch,
 ) -> Result<CompiledCode, String> {
     let mut usage = compute_function_usage(decoded);
     let (live_flags, entry_live_in, entry_kills_arith) = compute_live_flags(decoded);
     usage.entry_reads_flags = entry_live_in != 0;
     usage.entry_kills_arith = entry_kills_arith;
 
-    let mut ctx = Context::new();
+    let ctx = &mut scratch.ctx;
+    ctx.clear();
     ctx.func.name = UserFuncName::user(0, decoded.entry);
     ctx.func.signature = Signature::new(CallConv::triple_default(isa.triple()));
     ctx.func.signature.params.push(AbiParam::new(types::I64)); // cpu
     ctx.func.signature.params.push(AbiParam::new(types::I64)); // mem_base
     ctx.func.signature.returns.push(AbiParam::new(types::I32)); // next_va
 
-    let mut fb_ctx = FunctionBuilderContext::new();
+    let mut fb_ctx = scratch.fb_ctx.take().unwrap_or_else(FunctionBuilderContext::new);
     {
         let mut b = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
         let entry_blk = b.create_block();
@@ -2788,6 +2824,7 @@ pub fn compile_function_for_isa(
         drop(lower);
         b.finalize(isa.frontend_config());
     }
+    scratch.fb_ctx = Some(fb_ctx);
 
     let (bytes, raw_relocs) = {
         let compiled = ctx
@@ -2823,6 +2860,24 @@ pub fn compile_function_for_isa(
         .collect();
 
     Ok(CompiledCode { bytes, relocs })
+}
+
+/// Compile a decoded x86-32 CFG into position-independent relocatable machine code for `isa`.
+pub fn compile_function_for_isa(
+    decoded: &DecodedFunction,
+    isa: &dyn cranelift_codegen::isa::TargetIsa,
+) -> Result<CompiledCode, String> {
+    let mut scratch = JitScratch::new();
+    compile_function_for_isa_with_scratch(decoded, isa, &mut scratch)
+}
+
+/// Compile a decoded x86-32 CFG into position-independent relocatable host machine code,
+/// reusing Cranelift scratch buffers.
+pub fn compile_function_with_scratch(
+    decoded: &DecodedFunction,
+    scratch: &mut JitScratch,
+) -> Result<CompiledCode, String> {
+    compile_function_for_isa_with_scratch(decoded, host_isa(), scratch)
 }
 
 /// Compile a decoded x86-32 CFG into position-independent relocatable host machine code.

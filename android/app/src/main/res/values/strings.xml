@@ -42,7 +42,7 @@
     <string name="drv_import_failed">"Driver import failed: %1$s"</string>
     <string name="drv_import_no_so">"No valid ARM64 Vulkan .so driver found in selection."</string>
     <string name="set_fps">"Frame rate"</string>
-    <string name="set_fps_vals">"30 fps (steady, recommended)|60 fps (fluctuates in crowds)|Unlimited"</string>
+    <string name="set_fps_vals">"30 fps (steady, recommended)|40 fps (120 Hz, smooth)|45 fps (120 Hz)|60 fps (fluctuates in crowds)|Unlimited"</string>
     <string name="set_fps_hud">"FPS counter"</string>
     <string name="set_fps_hud_vals">"FPS|Off|FPS + Frame time"</string>
     <string name="set_gfx_scale">"Render resolution"</string>
