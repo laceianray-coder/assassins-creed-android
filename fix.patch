@@ -1,0 +1,936 @@
+diff --git a/.github/workflows/build-lazy-apk.yml b/.github/workflows/build-lazy-apk.yml
+index 31b283b..d99af4a 100644
+--- a/.github/workflows/build-lazy-apk.yml
++++ b/.github/workflows/build-lazy-apk.yml
+@@ -1,24 +1,19 @@
+-# Clean-room Lazy JIT ARM64 Android APK builder (ZERO copyrighted game files, ZERO secrets).
+-#
+-# Builds the clean-room Lazy JIT APK (`AssassinsCreed-Android-<ver>-lazy.apk`) containing ONLY
+-# open-source engine code (Rust iced-x86 + Cranelift ARM64 JIT, custom Win32/DirectSound/XInput
+-# runtime, DXVK-Native D3D9->Vulkan, and localized Android Launcher UI). Users supply their own
+-# legally owned GOG Assassin's Creed: Director's Cut 1.02 folder or ZIP on device at runtime.
+ name: Build Lazy JIT APK (Clean-Room)
+ 
+ on:
+   push:
+-    tags:
+-      - 'v*'
++    branches: [ main, master ]
++  pull_request:
++    branches: [ main, master ]
+   workflow_dispatch:
+     inputs:
+       publish_release:
+-        description: 'Also publish/update a GitHub Release tag with the clean-room Lazy APK'
+-        type: boolean
++        description: 'Also publish a GitHub Release with the APK'
+         required: false
+-        default: false
++        default: 'false'
++        type: boolean
+       release_tag:
+-        description: 'Release tag name when publish_release=true (e.g. v0.5.0-lazy)'
++        description: 'Release tag when publish_release=true (e.g. v0.5.0-lazy)'
+         required: false
+         default: 'v0.5.0-lazy'
+ 
+@@ -31,17 +26,12 @@ jobs:
+     timeout-minutes: 60
+     steps:
+       - name: Checkout repository
+-        uses: actions/checkout@v4
+-        
+-      - name: Apply A54 PanVK and GFX Menu patch
+-        run: |
+-          ls -la
+-          git apply --verbose a54-perf.patch
+-          rm -f a54-perf.patch
+-        
++        uses: actions/checkout@v7
+ 
+-      - name: Run clean-tree audit (zero copyrighted game bytes)
+-        run: python3 tools/audit_clean_tree.py
++      - name: Run clean-tree audit and XML validation (zero copyrighted game bytes)
++        run: |
++          python3 tools/audit_clean_tree.py
++          python3 -c 'import glob, xml.etree.ElementTree as ET; [ET.parse(p) for p in glob.glob("android/app/src/main/res/values*/strings.xml")]; print("XML check passed")'
+ 
+       - name: Free runner disk space
+         run: |
+@@ -56,7 +46,7 @@ jobs:
+           cat out/SHA256SUMS.txt
+ 
+       - name: Upload Lazy JIT APK artifact
+-        uses: actions/upload-artifact@v4
++        uses: actions/upload-artifact@v7
+         with:
+           name: assassins-creed-android-lazy-apk
+           path: |
+diff --git a/android/app/src/main/java/ch/plum/acrecomp/Launcher.java b/android/app/src/main/java/ch/plum/acrecomp/Launcher.java
+index 08345a6..2bbb680 100644
+--- a/android/app/src/main/java/ch/plum/acrecomp/Launcher.java
++++ b/android/app/src/main/java/ch/plum/acrecomp/Launcher.java
+@@ -236,7 +236,7 @@ final class Launcher {
+     static final String[] SETTING_VALS = {
+             "English|German|French|Italian|Spanish",
+             "auto|turnip|system",
+-            "30|60|0",
++            "30|40|45|60|0",
+             "fps|off|detailed",
+             "auto|720|75|50|100",
+             "auto|4|8|16|1",
+diff --git a/android/app/src/main/java/ch/plum/acrecomp/MainActivity.java b/android/app/src/main/java/ch/plum/acrecomp/MainActivity.java
+index b5b3099..f3822b2 100644
+--- a/android/app/src/main/java/ch/plum/acrecomp/MainActivity.java
++++ b/android/app/src/main/java/ch/plum/acrecomp/MainActivity.java
+@@ -396,7 +396,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
+         if (cap == thermalCapFps) return;
+         thermalCapFps = cap;
+         Log.i(TAG, "thermal status " + status + ": frame cap " + (cap > 0 ? cap + " fps" : "off"));
+-        if (started) { nativeSetMaxFps(cap); requestRefreshRate(surfaceHolderSurface()); }
++        if (started) { nativeSetMaxFps(cap > 0 ? cap : tf); requestRefreshRate(surfaceHolderSurface()); }
+     }
+ 
+     void requestRefreshRate(Surface surface) {
+@@ -405,13 +405,25 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
+         if (thermalCapFps > 0) fps = Math.min(fps, thermalCapFps);
+         try {
+             android.view.Display d = getWindowManager().getDefaultDisplay();
+-            android.view.Display.Mode cur = d.getMode(), best = null;
++            android.view.Display.Mode cur = d.getMode(), bestExact = null, bestFallback = null;
++            boolean preferHighDivisor = (fps > 0 && fps < 60 && (60 % fps) != 0); // e.g. 40/45 fps: 120 Hz beats 60 Hz judder
+             for (android.view.Display.Mode m : d.getSupportedModes()) {
+                 if (m.getPhysicalWidth() != cur.getPhysicalWidth() || m.getPhysicalHeight() != cur.getPhysicalHeight()) continue;
+                 float r = m.getRefreshRate();
+                 if (r + 1f < fps) continue;                       // too slow for the target
+-                if (best == null || r < best.getRefreshRate()) best = m;   // the slowest that is fast enough
++                boolean exactMul = (fps > 0) && Math.abs(r - Math.round(r / fps) * fps) < 1.5f;
++                if (exactMul && (bestExact == null || r < bestExact.getRefreshRate()))
++                    bestExact = m;
++                if (bestFallback == null) {
++                    bestFallback = m;
++                } else if (preferHighDivisor) {
++                    float br = bestFallback.getRefreshRate();
++                    if (r <= 121f && (br > 121f || r > br)) bestFallback = m;
++                } else if (r < bestFallback.getRefreshRate()) {
++                    bestFallback = m;
++                }
+             }
++            android.view.Display.Mode best = bestExact != null ? bestExact : bestFallback;
+             if (best != null) {
+                 WindowManager.LayoutParams lp = getWindow().getAttributes();
+                 if (lp.preferredDisplayModeId != best.getModeId()) {
+@@ -840,8 +852,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
+                 new String[]{"FPS", "Off", "FPS + Frame Time"},
+                 this::updateFpsBadgeVisibility);
+         addGfxCycleRow("Frame Rate Limit (Live)", "fps",
+-                new String[]{"30", "60", "0"},
+-                new String[]{"30 fps (steady)", "60 fps", "Unlimited"},
++                new String[]{"30", "40", "45", "60", "0"},
++                new String[]{"30 fps (steady)", "40 fps (120 Hz)", "45 fps", "60 fps", "Unlimited"},
+                 () -> {
+                     int fps = targetFps();
+                     int cap = thermalCapFps > 0 ? Math.min(fps > 0 ? fps : thermalCapFps, thermalCapFps) : fps;
+diff --git a/android/app/src/main/res/values-de/strings.xml b/android/app/src/main/res/values-de/strings.xml
+index 8d2fd1e..8ac6b1d 100644
+--- a/android/app/src/main/res/values-de/strings.xml
++++ b/android/app/src/main/res/values-de/strings.xml
+@@ -40,7 +40,7 @@
+     <string name="drv_import_failed">"Treiber-Import fehlgeschlagen: %1$s"</string>
+     <string name="drv_import_no_so">"Kein gültiger ARM64-Vulkan-.so-Treiber in der Auswahl gefunden."</string>
+     <string name="set_fps">"Bildrate"</string>
+-    <string name="set_fps_vals">"30 fps (empfohlen, wie das Original)|60 fps (schwankt in Menschenmengen)|Unbegrenzt"</string>
++    <string name="set_fps_vals">"30 fps (empfohlen, wie das Original)|40 fps (120 Hz, flüssig)|45 fps (120 Hz)|60 fps (schwankt in Menschenmengen)|Unbegrenzt"</string>
+     <string name="set_touch">"Touch-Steuerung"</string>
+     <string name="set_touch_vals">"automatisch (ohne Controller)|immer|aus"</string>
+     <string name="set_log">"Protokoll beim Start"</string>
+diff --git a/android/app/src/main/res/values-es/strings.xml b/android/app/src/main/res/values-es/strings.xml
+index b182091..694e54d 100644
+--- a/android/app/src/main/res/values-es/strings.xml
++++ b/android/app/src/main/res/values-es/strings.xml
+@@ -31,7 +31,7 @@
+     <string name="drv_import_failed">"Error al importar el controlador: %1$s"</string>
+     <string name="drv_import_no_so">"No se encontró ningún controlador Vulkan .so ARM64 válido en la selección."</string>
+     <string name="set_fps">"Fotogramas por segundo"</string>
+-    <string name="set_fps_vals">"30 fps (recomendado, como el original)|60 fps (varía en multitudes)|Sin límite"</string>
++    <string name="set_fps_vals">"30 fps (recomendado, como el original)|40 fps (120 Hz, fluido)|45 fps (120 Hz)|60 fps (varía en multitudes)|Sin límite"</string>
+     <string name="set_touch">"Controles táctiles"</string>
+     <string name="set_touch_vals">"automático (sin mando)|siempre|desactivados"</string>
+     <string name="set_log">"Registro al inicio"</string>
+diff --git a/android/app/src/main/res/values-fr/strings.xml b/android/app/src/main/res/values-fr/strings.xml
+index 203fb78..a5be9d8 100644
+--- a/android/app/src/main/res/values-fr/strings.xml
++++ b/android/app/src/main/res/values-fr/strings.xml
+@@ -31,7 +31,7 @@
+     <string name="drv_import_failed">"Échec de l\'importation du pilote : %1$s"</string>
+     <string name="drv_import_no_so">"Aucun pilote Vulkan .so ARM64 valide trouvé dans la sélection."</string>
+     <string name="set_fps">"Images par seconde"</string>
+-    <string name="set_fps_vals">"30 fps (recommandé, comme l\'original)|60 fps (varie dans les foules)|Illimité"</string>
++    <string name="set_fps_vals">"30 fps (recommandé, comme l\'original)|40 fps (120 Hz, fluide)|45 fps (120 Hz)|60 fps (varie dans les foules)|Illimité"</string>
+     <string name="set_touch">"Commandes tactiles"</string>
+     <string name="set_touch_vals">"automatique (sans manette)|toujours|désactivées"</string>
+     <string name="set_log">"Journal au démarrage"</string>
+diff --git a/android/app/src/main/res/values-it/strings.xml b/android/app/src/main/res/values-it/strings.xml
+index 1614311..8afed97 100644
+--- a/android/app/src/main/res/values-it/strings.xml
++++ b/android/app/src/main/res/values-it/strings.xml
+@@ -31,7 +31,7 @@
+     <string name="drv_import_failed">"Importazione driver non riuscita: %1$s"</string>
+     <string name="drv_import_no_so">"Nessun driver Vulkan .so ARM64 valido trovato nella selezione."</string>
+     <string name="set_fps">"Fotogrammi al secondo"</string>
+-    <string name="set_fps_vals">"30 fps (consigliato, come l\'originale)|60 fps (varia nella folla)|Illimitato"</string>
++    <string name="set_fps_vals">"30 fps (consigliato, come l\'originale)|40 fps (120 Hz, fluido)|45 fps (120 Hz)|60 fps (varia nella folla)|Illimitato"</string>
+     <string name="set_touch">"Comandi touch"</string>
+     <string name="set_touch_vals">"automatico (senza controller)|sempre|disattivati"</string>
+     <string name="set_log">"Log all\'avvio"</string>
+diff --git a/android/app/src/main/res/values/strings.xml b/android/app/src/main/res/values/strings.xml
+index 82fdb47..d18522f 100644
+--- a/android/app/src/main/res/values/strings.xml
++++ b/android/app/src/main/res/values/strings.xml
+@@ -42,7 +42,7 @@
+     <string name="drv_import_failed">"Driver import failed: %1$s"</string>
+     <string name="drv_import_no_so">"No valid ARM64 Vulkan .so driver found in selection."</string>
+     <string name="set_fps">"Frame rate"</string>
+-    <string name="set_fps_vals">"30 fps (steady, recommended)|60 fps (fluctuates in crowds)|Unlimited"</string>
++    <string name="set_fps_vals">"30 fps (steady, recommended)|40 fps (120 Hz, smooth)|45 fps (120 Hz)|60 fps (fluctuates in crowds)|Unlimited"</string>
+     <string name="set_fps_hud">"FPS counter"</string>
+     <string name="set_fps_hud_vals">"FPS|Off|FPS + Frame time"</string>
+     <string name="set_gfx_scale">"Render resolution"</string>
+diff --git a/android/native/CMakeLists.txt b/android/native/CMakeLists.txt
+index c37e53e..a482f59 100644
+--- a/android/native/CMakeLists.txt
++++ b/android/native/CMakeLists.txt
+@@ -53,7 +53,7 @@ if(AC_LAZY_JIT)
+     target_link_libraries(acrecomp PRIVATE adrenotools)
+     target_link_options(acrecomp PRIVATE "-Wl,--exclude-libs,libadrenotools.a:liblinkernsbypass.a")
+   endif()
+-  target_compile_options(acrecomp PRIVATE -O2 -march=armv8.1-a -fno-stack-protector -g -Wall -Wno-unused-parameter -Wno-missing-field-initializers -fno-strict-aliasing -fsigned-char)
++  target_compile_options(acrecomp PRIVATE -O3 -march=armv8.1-a -fno-stack-protector -g -Wall -Wno-unused-parameter -Wno-missing-field-initializers -fno-strict-aliasing -fsigned-char)
+   target_link_libraries(acrecomp PRIVATE ${AC_JIT_LIB} ac_d3d9 ac_dxvk9 vulkan aaudio log android m)
+   target_link_options(acrecomp PRIVATE "-Wl,-z,max-page-size=16384")
+   set_target_properties(acrecomp PROPERTIES LINKER_LANGUAGE CXX)
+diff --git a/android/native/jni_main.c b/android/native/jni_main.c
+index 91565ee..9b18d85 100644
+--- a/android/native/jni_main.c
++++ b/android/native/jni_main.c
+@@ -79,12 +79,21 @@ static int g_render_h;
+ void ac_d3d9_set_render_size(unsigned w, unsigned h); /* gfx/d3d9/d3d9_glue.cpp */
+ extern void ac_d3d9_set_cpu_textures(int on);         /* gfx/d3d9/d3d9_glue.cpp */
+ 
++static int ac_cpu_textures_enabled(void) {
++    const char *e = getenv("AC_FORCE_CPU_TEXTURES");
++    return e && strcmp(e, "1") == 0;
++}
++
++static int ac_effective_bc(void) {
++    return acVulkanSupportsBC() && !ac_cpu_textures_enabled();
++}
++
+ static void apply_render_scale(void) {
+     if (g_surface_w <= 0 || g_surface_h <= 0) return;
+     const char *sc = getenv("AC_RENDER_SCALE");
+     int rw = 0, rh = 0;
+     if (!sc || !*sc || strcmp(sc, "auto") == 0) {
+-        if (!acVulkanSupportsBC() && g_surface_h > 720) {
++        if (!ac_effective_bc() && g_surface_h > 720) {
+             rh = 720;
+             rw = ((g_surface_w * 720 / g_surface_h) + 1) & ~1;
+         }
+@@ -120,8 +129,8 @@ static void *boot(void *arg) {
+     TM_INFO("GPU: %s", acGetDetectedGpu());
+     TM_INFO("%s", acGetVulkanDriverSummary());
+     if (g_render_w > 0 && g_render_h > 0) TM_INFO("render resolution target: %dx%d (screen %dx%d)", g_render_w, g_render_h, g_surface_w, g_surface_h);
+-    TM_INFO("device RAM: %lu MB (DXVK maxAvailableMemory=%d MB, aniso=%dx, evictManaged=%s, textureCompressionBC=%d, lowRamMode=%s)",
+-            g_ram_mb, g_dxvk_vram_mb, g_dxvk_aniso, g_dxvk_evict ? "on" : "off", acVulkanSupportsBC(),
++    TM_INFO("device RAM: %lu MB (DXVK maxAvailableMemory=%d MB, aniso=%dx, evictManaged=%s, textureCompressionBC=%d, cpuTextures=%d, lowRamMode=%s)",
++            g_ram_mb, g_dxvk_vram_mb, g_dxvk_aniso, g_dxvk_evict ? "on" : "off", acVulkanSupportsBC(), ac_cpu_textures_enabled(),
+             (g_ram_mb > 0 && g_ram_mb <= 6656) ? "on" : "off");
+     {
+         char dp[1100]; snprintf(dp, sizeof dp, "%s/last_diag.txt", g_paths[2]);
+@@ -129,9 +138,9 @@ static void *boot(void *arg) {
+         if (df) {
+             const char *atom = getenv("PANVK_ATOM_STRIDE");
+             const char *heap = getenv("PANVK_HEAP_MB");
+-            fprintf(df, "GPU: %s\n%s\nDevice RAM: %lu MB (DXVK maxAvailableMemory=%d MB, aniso=%dx, evictManaged=%s, bc=%d)\n",
++            fprintf(df, "GPU: %s\n%s\nDevice RAM: %lu MB (DXVK maxAvailableMemory=%d MB, aniso=%dx, evictManaged=%s, bc=%d, cpuTex=%d)\n",
+                     acGetDetectedGpu(), acGetVulkanDriverSummary(), g_ram_mb, g_dxvk_vram_mb,
+-                    g_dxvk_aniso, g_dxvk_evict ? "on" : "off", acVulkanSupportsBC());
++                    g_dxvk_aniso, g_dxvk_evict ? "on" : "off", acVulkanSupportsBC(), ac_cpu_textures_enabled());
+             if (acIsPanvkCustomDriver()) {
+                 fprintf(df, "PanVK env: PANVK_ATOM_STRIDE=%s PANVK_HEAP_MB=%s\n",
+                         atom ? atom : "(auto)", heap ? heap : "(auto)");
+@@ -190,13 +199,13 @@ JNIEXPORT void JNICALL Java_ch_plum_acrecomp_MainActivity_nativeStart(JNIEnv *en
+             int a = atoi(anisoEnv);
+             if (a >= 1 && a <= 16) g_dxvk_aniso = a;
+         } else {
+-            g_dxvk_aniso = acVulkanSupportsBC() ? 16 : 4;
++            g_dxvk_aniso = ac_effective_bc() ? 16 : 4;
+         }
+         apply_render_scale();
+         const char *evictEnv = getenv("AC_DXVK_EVICT");
+         if (evictEnv && strcmp(evictEnv, "on") == 0) g_dxvk_evict = 1;
+         else if (evictEnv && strcmp(evictEnv, "off") == 0) g_dxvk_evict = 0;
+-        else g_dxvk_evict = ((g_ram_mb > 0 && g_ram_mb <= 6656) || !acVulkanSupportsBC()) ? 1 : 0;
++        else g_dxvk_evict = ((g_ram_mb > 0 && g_ram_mb <= 6656) || !ac_effective_bc()) ? 1 : 0;
+     }
+     if (!getenv("DXVK_CONFIG_FILE")) {
+         char cp[1100]; snprintf(cp, sizeof cp, "%s/dxvk-ac.conf", g_paths[2]);
+@@ -206,9 +215,9 @@ JNIEXPORT void JNICALL Java_ch_plum_acrecomp_MainActivity_nativeStart(JNIEnv *en
+             fprintf(cf, "d3d9.maxAvailableMemory = %d\n", g_dxvk_vram_mb);
+             fprintf(cf, "d3d9.floatEmulation = Strict\n");
+             fprintf(cf, "d3d9.strictPow = True\n");
++            fprintf(cf, "dxvk.numCompilerThreads = 2\n");
+             if (g_dxvk_evict) {
+                 fprintf(cf, "d3d9.evictManagedOnUnlock = True\n");
+-                fprintf(cf, "dxvk.numCompilerThreads = 2\n");
+             }
+             fclose(cf);
+             setenv("DXVK_CONFIG_FILE", cp, 1);
+@@ -265,13 +274,19 @@ JNIEXPORT void JNICALL Java_ch_plum_acrecomp_MainActivity_nativeSetSurface(JNIEn
+         tm_user32_set_screen(ww, hh);
+         tm_user32_set_fill(1);          /* the game window is the whole surface */
+         __android_log_print(ANDROID_LOG_INFO, "ACRecomp", "surface %dx%d", ww, hh);
+-        /* Ask for a steady 60 Hz (TM_REFRESH_HZ to change, 0 = leave it to the system):
+-         * in motion the game renders 60-75 frames per second on this class of device,
+-         * which a 120 Hz mode would show with uneven pacing. API 30+, looked up at run time. */
++        /* Match SurfaceFlinger's frame rate hint to the configured FPS cap (or TM_REFRESH_HZ),
++         * instead of clobbering 30/40/45 fps back to 60 Hz on adaptive 60/120 Hz panels. */
+         int32_t (*set_rate)(ANativeWindow *, float, int8_t) = (int32_t (*)(ANativeWindow *, float, int8_t))dlsym(RTLD_DEFAULT, "ANativeWindow_setFrameRate");
+         const char *hz = getenv("TM_REFRESH_HZ");
+-        float rate = hz && *hz ? (float)atof(hz) : 60.0f;
+-        if (set_rate && rate > 0) set_rate(w, rate, 0 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT */);
++        float rate = 0.0f;
++        if (hz && *hz) {
++            rate = (float)atof(hz);
++        } else {
++            const char *mf = getenv("TM_MAX_FPS");
++            int target = (mf && *mf) ? atoi(mf) : 60;
++            rate = (target > 0 && target <= 120) ? (float)target : 120.0f;
++        }
++        if (set_rate && rate > 0.0f) set_rate(w, rate, 0 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT */);
+     }
+     ac_d3d9_set_window(w, w != NULL);               /* the DXVK window glue takes its own reference */
+     if (w) ANativeWindow_release(w);
+diff --git a/android/native/vk_driver.cpp b/android/native/vk_driver.cpp
+index 7ddba0a..f09b179 100644
+--- a/android/native/vk_driver.cpp
++++ b/android/native/vk_driver.cpp
+@@ -147,10 +147,23 @@ static std::string getSysProp(const char* name) {
+     return len > 0 ? std::string(val, static_cast<size_t>(len)) : std::string{};
+ }
+ 
++static bool isGalaxyA54Exynos1380();
++
+ static bool isPanvkDriverSelection(const std::string& drvDir, const std::string& drvLib, const char* extName) {
+-    return containsInsensitive(drvLib, "panfrost") || containsInsensitive(drvLib, "panvk")
++    if (containsInsensitive(drvLib, "panfrost") || containsInsensitive(drvLib, "panvk")
++        || containsInsensitive(drvLib, "panthor") || containsInsensitive(drvLib, "fristone")
+         || containsInsensitive(drvDir, "panvk")
+-        || (extName && (containsInsensitive(extName, "panvk") || containsInsensitive(extName, "panfrost")));
++        || (extName && (containsInsensitive(extName, "panvk")
++            || containsInsensitive(extName, "panfrost")
++            || containsInsensitive(extName, "panthor")
++            || containsInsensitive(extName, "fristone")))) {
++        return true;
++    }
++    if (isGalaxyA54Exynos1380()) {
++        return containsInsensitive(drvLib, "mali") || containsInsensitive(drvLib, "valhall")
++            || (extName && (containsInsensitive(extName, "mali") || containsInsensitive(extName, "valhall")));
++    }
++    return false;
+ }
+ 
+ static bool isGalaxyA54Exynos1380() {
+@@ -236,9 +249,7 @@ extern "C" void acLoadCustomVulkanDriver(const char* tempDir) {
+     }
+ 
+     if (!drvDir.empty() && drvDir.back() != '/') drvDir += '/';
+-    bool isPanvkCustom = isCustom && isPanvkDriverSelection(drvDir, drvLib, extName);
+-    g_vk_is_panvk_custom = isPanvkCustom ? 1 : 0;
+-    if (isPanvkCustom) {
++    auto applyPanvkA54Env = []() {
+         if (isGalaxyA54Exynos1380()) {
+             setenv("PANVK_ATOM_STRIDE", "56", 0);
+             __android_log_print(ANDROID_LOG_INFO, "ACRecomp",
+@@ -248,7 +259,7 @@ extern "C" void acLoadCustomVulkanDriver(const char* tempDir) {
+             // If this driver's BC sampling is broken the screen goes grey while menus (RGBA)
+             // render. Default to the correct CPU DXT->RGBA8 fallback on this combo; an explicit
+             // AC_FORCE_CPU_TEXTURES=0 in the launcher env overrides (setenv(...,0) skips if set).
+-            if (!getenv("AC_FORCE_CPU_TEXTURES")) setenv("AC_FORCE_CPU_TEXTURES", "1", 0);
++            if (!std::getenv("AC_FORCE_CPU_TEXTURES")) setenv("AC_FORCE_CPU_TEXTURES", "1", 0);
+         }
+         const char* heapMb = std::getenv("AC_PANVK_HEAP_MB");
+         if (heapMb && *heapMb && std::strcmp(heapMb, "auto") != 0) {
+@@ -257,6 +268,11 @@ extern "C" void acLoadCustomVulkanDriver(const char* tempDir) {
+                 "PanVK custom heap: PANVK_HEAP_MB=%s",
+                 std::getenv("PANVK_HEAP_MB") ? std::getenv("PANVK_HEAP_MB") : "(unset)");
+         }
++    };
++    bool isPanvkCustom = isCustom && isPanvkDriverSelection(drvDir, drvLib, extName);
++    g_vk_is_panvk_custom = isPanvkCustom ? 1 : 0;
++    if (isPanvkCustom) {
++        applyPanvkA54Env();
+     }
+     void* h = adrenotools_open_libvulkan(RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM,
+         tempDir && *tempDir ? tempDir : nullptr, hooks.c_str(), drvDir.c_str(), drvLib.c_str(), nullptr, nullptr);
+@@ -278,6 +294,13 @@ extern "C" void acLoadCustomVulkanDriver(const char* tempDir) {
+                     devName.empty() ? drvLib.c_str() : devName.c_str(), detectedGpu.c_str());
+                 return;
+             }
++            if (isCustom && !isPanvkCustom && (containsInsensitive(devName, "panvk")
++                    || containsInsensitive(devName, "panfrost")
++                    || (isGalaxyA54Exynos1380() && (containsInsensitive(devName, "mali") || containsInsensitive(devName, "mesa"))))) {
++                isPanvkCustom = true;
++                g_vk_is_panvk_custom = 1;
++                applyPanvkA54Env();
++            }
+             dxvkAndroidSetInstanceProcAddr(fn);
+             setenv("AC_VSYNC", "0", 0);
+             if (isCustom) {
+diff --git a/gfx/d3d9/d3d9_bridge.cpp b/gfx/d3d9/d3d9_bridge.cpp
+index 470c64e..d35a017 100644
+--- a/gfx/d3d9/d3d9_bridge.cpp
++++ b/gfx/d3d9/d3d9_bridge.cpp
+@@ -448,6 +448,12 @@ uint32_t dispatchGuestD3D9(uint32_t token,const uint32_t* args,uint32_t* argumen
+             uint32_t address=SUCCEEDED(status)?wrap(texture,Kind::Cube):0;
+             if(address&&format!=original){objects.at(address).compressed.texture=std::make_shared<CompressedTexture>(original,args[1],args[1],texture->GetLevelCount(),6);static bool s_loggedDxtCube=false;if(!s_loggedDxtCube){s_loggedDxtCube=true;NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"D3D9","CPU DXT cube fallback active (size %u format=%u, %u mips, 6 faces)",args[1],original,texture->GetLevelCount());}}
+             write(args[6],address);return status;}
++        case 36:{*argumentCount=7;if(args[6])throw std::runtime_error("D3D9 shared resource handles pending");
++            auto original=static_cast<D3DFORMAT>(args[3]),format=nativeTextureFormat(device,original,0,D3DRTYPE_SURFACE);IDirect3DSurface9* surface=nullptr;
++            HRESULT status=device->CreateOffscreenPlainSurface(static_cast<UINT>(args[1]),static_cast<UINT>(args[2]),format,static_cast<D3DPOOL>(args[4]),args[5]?&surface:nullptr,nullptr);
++            uint32_t address=SUCCEEDED(status)?wrap(surface,Kind::Surface):0;
++            if(address&&format!=original){objects.at(address).compressed.texture=std::make_shared<CompressedTexture>(original,args[1],args[2],1,1);}
++            if(args[5])write(args[5],address);return status;}
+ #include "d3d9_device_methods.inc"
+     }}
+     if(kind==3){auto texture=static_cast<IDirect3DTexture9*>(object);
+diff --git a/gfx/d3d9/d3d9_device_methods.inc b/gfx/d3d9/d3d9_device_methods.inc
+index c59dfe9..9c0cb97 100644
+--- a/gfx/d3d9/d3d9_device_methods.inc
++++ b/gfx/d3d9/d3d9_device_methods.inc
+@@ -27,7 +27,6 @@ case 32:{*argumentCount=3;return device->GetRenderTargetData(nativeObject<IDirec
+ case 33:{*argumentCount=3;return device->GetFrontBufferData(static_cast<UINT>(args[1]),nativeObject<IDirect3DSurface9>(args[2]));}
+ case 34:{*argumentCount=6;return device->StretchRect(nativeObject<IDirect3DSurface9>(args[1]),static_cast<const RECT*>(pointer(args[2])),nativeObject<IDirect3DSurface9>(args[3]),static_cast<const RECT*>(pointer(args[4])),static_cast<D3DTEXTUREFILTERTYPE>(args[5]));}
+ case 35:{*argumentCount=4;return device->ColorFill(nativeObject<IDirect3DSurface9>(args[1]),static_cast<const RECT*>(pointer(args[2])),static_cast<D3DCOLOR>(args[3]));}
+-case 36:{*argumentCount=7;IDirect3DSurface9* object5=nullptr;if(args[6])throw std::runtime_error("D3D9 shared resource handles pending");HRESULT status=device->CreateOffscreenPlainSurface(static_cast<UINT>(args[1]),static_cast<UINT>(args[2]),static_cast<D3DFORMAT>(args[3]),static_cast<D3DPOOL>(args[4]),args[5]?&object5:nullptr,nullptr);if(args[5])write(args[5],SUCCEEDED(status)?wrap(object5,Kind::Surface):0);return status;}
+ case 37:{*argumentCount=3;return device->SetRenderTarget(static_cast<DWORD>(args[1]),nativeObject<IDirect3DSurface9>(args[2]));}
+ case 38:{*argumentCount=3;IDirect3DSurface9* object2=nullptr;HRESULT status=device->GetRenderTarget(static_cast<DWORD>(args[1]),args[2]?&object2:nullptr);if(args[2])write(args[2],SUCCEEDED(status)?wrap(object2,Kind::Surface):0);return status;}
+ case 39:{*argumentCount=2;return device->SetDepthStencilSurface(nativeObject<IDirect3DSurface9>(args[1]));}
+diff --git a/gfx/d3d9/d3d9_glue.cpp b/gfx/d3d9/d3d9_glue.cpp
+index 600389a..c55964d 100644
+--- a/gfx/d3d9/d3d9_glue.cpp
++++ b/gfx/d3d9/d3d9_glue.cpp
+@@ -73,7 +73,7 @@ static void adpf_report(uint64_t work_ns, int target_fps) {
+     static target_fn fn_target = nullptr;
+     static report_fn fn_report = nullptr;
+     static int64_t cur_target = 0;
+-    int64_t want = (target_fps > 0 && target_fps < 60) ? (1000000000ll / target_fps) : 16666666ll;
++    int64_t want = (target_fps > 0 && target_fps <= 120) ? (1000000000ll / target_fps) : 16666666ll;
+     if (!init) {
+         init = 1;
+         auto get_mgr = reinterpret_cast<get_mgr_fn>(dlsym(RTLD_DEFAULT, "APerformanceHint_getManager"));
+@@ -132,14 +132,20 @@ static void after_present() {
+     if (last_cpu_ns > 0) adpf_report(last_cpu_ns, limit);
+ #endif
+     static int vsync = -1; if (vsync < 0) { const char* e = getenv("AC_VSYNC"); vsync = e && *e == '1'; }
+-    if (limit <= 0 || (vsync && limit >= 60)) return;  /* vsync paces 60 fps itself; 30 fps adds the limiter */
++    if (limit <= 0 || (vsync && limit >= 60)) return;  /* vsync paces 60 fps itself; 30/40/45 fps add the limiter */
+     using clk = std::chrono::steady_clock;
++    static int prev_limit = -1;
+     static clk::time_point next = clk::now();
+     auto period = std::chrono::nanoseconds(1000000000ll / limit);
+     auto now = clk::now();
++    if (limit != prev_limit) { next = now; prev_limit = limit; }
+     next += period;
+     if (next < now - period) next = now;          /* far behind: do not try to catch up */
+-    if (next > now) { TM_BLOCKING_BEGIN(); std::this_thread::sleep_until(next); TM_BLOCKING_END(); }
++    if (next > now) {
++        TM_BLOCKING_BEGIN(); std::this_thread::sleep_until(next); TM_BLOCKING_END();
++        /* Measure next frame's CPU work + ADPF budget after limiter sleep, not including idle sleep. */
++        ft_prev_end = ft_now();
++    }
+ }
+ extern "C" uint32_t tm_gfx_present_count(void) { return g_presents.load(); }
+ extern "C" void tm_gfx_set_max_fps(int fps) { g_max_fps = fps; }
+diff --git a/gfx/d3d9/d3d9_locks.inc b/gfx/d3d9/d3d9_locks.inc
+index 9600ea9..9090cd1 100644
+--- a/gfx/d3d9/d3d9_locks.inc
++++ b/gfx/d3d9/d3d9_locks.inc
+@@ -84,16 +84,16 @@ void copyLockBack(uint32_t address,uint32_t subresource){
+         auto& texture=*data.compressed.texture;auto& raw=texture.bytes(data.compressed.face,data.compressed.level);
+         uint32_t offset=(data.rectangle.top/4)*data.pitch+(data.rectangle.left/4)*texture.blockBytes();
+         for(uint32_t row=0;row<data.rows;++row)std::memcpy(raw.data()+offset+row*data.pitch,static_cast<const uint8_t*>(pointer(data.guest))+row*data.pitch,data.rowBytes);
+-        // The native A8B8G8R8 surface was locked at the rectangle's top-left (D3DLOCKED_RECT
+-        // pBits semantics), so back out its base first. Rewrite the WHOLE mip from a full-mip
+-        // decode rather than only the locked rectangle: with partial (block-aligned) locks the
+-        // region outside this unlock would otherwise keep the uninitialised CreateTexture memory
+-        // (stale/garbage), because the earlier code wrote only the locked rect back.
++        // Decode the locked block-aligned rectangle directly into data.native (which D3DLOCKED_RECT
++        // already anchors at (rectangle.left, rectangle.top)), avoiding a multi-MB heap allocation and
++        // redundant full-mip memcpy on every streaming UnlockRect.
+         uint32_t width=texture.mipWidth(data.compressed.level),height=texture.mipHeight(data.compressed.level);
+-        auto pixels=decodeDXT(texture.mode(),width,height,raw.data(),raw.size());
+-        uint8_t* mipBase=static_cast<uint8_t*>(data.native)-data.rectangle.top*data.nativePitch-data.rectangle.left*4;
+-        for(uint32_t row=0;row<height;++row)
+-            std::memcpy(mipBase+row*data.nativePitch,pixels.data()+size_t(row)*width*4,width*4);
++        uint32_t rectW=static_cast<uint32_t>(data.rectangle.right-data.rectangle.left);
++        uint32_t rectH=static_cast<uint32_t>(data.rectangle.bottom-data.rectangle.top);
++        decodeDXTRegionInto(texture.mode(),width,height,raw.data(),raw.size(),
++                            static_cast<uint32_t>(data.rectangle.left),
++                            static_cast<uint32_t>(data.rectangle.top),
++                            rectW,rectH,static_cast<uint8_t*>(data.native),data.nativePitch);
+     }
+     if(data.buffer)lockStats.ns+=lockClock()-t0;
+ }
+diff --git a/gfx/d3d9/dxt_decode.h b/gfx/d3d9/dxt_decode.h
+index 39cf378..57d9132 100644
+--- a/gfx/d3d9/dxt_decode.h
++++ b/gfx/d3d9/dxt_decode.h
+@@ -4,36 +4,135 @@
+ #include <stdexcept>
+ #include <cstring>
+ 
+-// Decode DXT1, DXT3 or DXT5 into byte-ordered RGBA8, including partial edge blocks.
+-inline std::vector<uint8_t> decodeDXT(unsigned mode,uint32_t width,uint32_t height,
+-                                     const uint8_t* source,size_t sourceBytes){
+-    if(mode!=1&&mode!=3&&mode!=5)throw std::invalid_argument("Unsupported DXT mode");
+-    uint64_t blocksWide=(uint64_t(width)+3)/4,blocksHigh=(uint64_t(height)+3)/4;
+-    uint32_t blockBytes=mode==1?8:16;
+-    if(!width||!height||blocksWide*blocksHigh*blockBytes>sourceBytes||uint64_t(width)*height>0x1fffffff)
++// Decode a block-aligned sub-rectangle of DXT1, DXT3 or DXT5 directly into a caller-supplied
++// RGBA8 destination buffer (`dst`, stride `dstPitch`), avoiding temporary allocations and copies.
++// `rectX` and `rectY` must be multiples of 4.
++inline void decodeDXTRegionInto(
++    unsigned mode, uint32_t fullWidth, uint32_t fullHeight,
++    const uint8_t* source, size_t sourceBytes,
++    uint32_t rectX, uint32_t rectY, uint32_t rectW, uint32_t rectH,
++    uint8_t* dst, uint32_t dstPitch) {
++    if (mode != 1 && mode != 3 && mode != 5)
++        throw std::invalid_argument("Unsupported DXT mode");
++    if (!fullWidth || !fullHeight || !rectW || !rectH
++        || rectX > fullWidth || rectY > fullHeight
++        || rectW > fullWidth - rectX || rectH > fullHeight - rectY
++        || (rectX & 3u) != 0 || (rectY & 3u) != 0)
++        throw std::invalid_argument("Invalid DXT decode region");
++    uint64_t blocksWide = (uint64_t(fullWidth) + 3) / 4;
++    uint64_t blocksHigh = (uint64_t(fullHeight) + 3) / 4;
++    uint32_t blockBytes = mode == 1 ? 8 : 16;
++    if (blocksWide * blocksHigh * blockBytes > sourceBytes
++        || uint64_t(fullWidth) * fullHeight > 0x1fffffff
++        || !dst || dstPitch < rectW * 4u)
+         throw std::invalid_argument("Invalid DXT dimensions or truncated blocks");
+-    std::vector<uint8_t> rgba(size_t(width)*height*4);
+-    for(uint32_t by=0;by<blocksHigh;++by)for(uint32_t bx=0;bx<blocksWide;++bx){
+-        const uint8_t* block=source+(size_t(by)*blocksWide+bx)*blockBytes;
+-        const uint8_t* colors=block+(mode==1?0:8);
+-        uint16_t endpoints[2];std::memcpy(endpoints,colors,4);
+-        uint8_t palette[4][4]{};
+-        for(unsigned i=0;i<2;++i){uint32_t r=(endpoints[i]>>11)&31,g=(endpoints[i]>>5)&63,b=endpoints[i]&31;
+-            palette[i][0]=(r<<3)|(r>>2);palette[i][1]=(g<<2)|(g>>4);palette[i][2]=(b<<3)|(b>>2);palette[i][3]=255;}
+-        if(mode!=1||endpoints[0]>endpoints[1]){for(unsigned c=0;c<3;++c){palette[2][c]=(2*palette[0][c]+palette[1][c])/3;palette[3][c]=(palette[0][c]+2*palette[1][c])/3;}palette[2][3]=palette[3][3]=255;}
+-        else {for(unsigned c=0;c<3;++c)palette[2][c]=(palette[0][c]+palette[1][c])/2;palette[2][3]=255;}
+-        uint32_t indices;std::memcpy(&indices,colors+4,4);
+-        uint8_t alpha[8]{};uint64_t alphaIndices=0;
+-        if(mode==5){alpha[0]=block[0];alpha[1]=block[1];
+-            if(alpha[0]>alpha[1])for(unsigned i=1;i<=6;++i)alpha[i+1]=((7-i)*alpha[0]+i*alpha[1])/7;
+-            else {for(unsigned i=1;i<=4;++i)alpha[i+1]=((5-i)*alpha[0]+i*alpha[1])/5;alpha[6]=0;alpha[7]=255;}
+-            for(unsigned i=0;i<6;++i)alphaIndices|=uint64_t(block[2+i])<<(8*i);
+-        }
+-        for(unsigned p=0;p<16;++p){uint32_t x=bx*4+(p&3),y=by*4+(p>>2);if(x>=width||y>=height)continue;
+-            auto out=rgba.data()+(size_t(y)*width+x)*4;std::memcpy(out,palette[(indices>>(p*2))&3],4);
+-            if(mode==3)out[3]=((block[p/2]>>((p&1)*4))&15)*17;
+-            if(mode==5)out[3]=alpha[(alphaIndices>>(p*3))&7];
++
++    const uint32_t bx0 = rectX / 4u, bx1 = (rectX + rectW + 3u) / 4u;
++    const uint32_t by0 = rectY / 4u, by1 = (rectY + rectH + 3u) / 4u;
++    const uint32_t rectEndX = rectX + rectW;
++    const uint32_t rectEndY = rectY + rectH;
++
++    for (uint32_t by = by0; by < by1; ++by) {
++        const uint32_t py0 = by * 4u;
++        const bool fullRows = (py0 + 4u <= rectEndY);
++        const uint32_t rowCount = fullRows ? 4u : (rectEndY - py0);
++        uint8_t* rowDstBase = dst + size_t(py0 - rectY) * dstPitch;
++
++        for (uint32_t bx = bx0; bx < bx1; ++bx) {
++            const uint8_t* block = source + (size_t(by) * blocksWide + bx) * blockBytes;
++            const uint8_t* colors = block + (mode == 1 ? 0 : 8);
++            uint16_t endpoints[2];
++            std::memcpy(endpoints, colors, 4);
++            uint8_t palette[4][4]{};
++            for (unsigned i = 0; i < 2; ++i) {
++                uint32_t r = (endpoints[i] >> 11) & 31;
++                uint32_t g = (endpoints[i] >> 5) & 63;
++                uint32_t b = endpoints[i] & 31;
++                palette[i][0] = static_cast<uint8_t>((r << 3) | (r >> 2));
++                palette[i][1] = static_cast<uint8_t>((g << 2) | (g >> 4));
++                palette[i][2] = static_cast<uint8_t>((b << 3) | (b >> 2));
++                palette[i][3] = 255;
++            }
++            if (mode != 1 || endpoints[0] > endpoints[1]) {
++                for (unsigned c = 0; c < 3; ++c) {
++                    palette[2][c] = static_cast<uint8_t>((2 * palette[0][c] + palette[1][c]) / 3);
++                    palette[3][c] = static_cast<uint8_t>((palette[0][c] + 2 * palette[1][c]) / 3);
++                }
++                palette[2][3] = palette[3][3] = 255;
++            } else {
++                for (unsigned c = 0; c < 3; ++c)
++                    palette[2][c] = static_cast<uint8_t>((palette[0][c] + palette[1][c]) / 2);
++                palette[2][3] = 255;
++            }
++
++            uint32_t indices;
++            std::memcpy(&indices, colors + 4, 4);
++            uint8_t alpha[8]{};
++            uint64_t alphaIndices = 0;
++            if (mode == 5) {
++                alpha[0] = block[0];
++                alpha[1] = block[1];
++                if (alpha[0] > alpha[1]) {
++                    for (unsigned i = 1; i <= 6; ++i)
++                        alpha[i + 1] = static_cast<uint8_t>(((7 - i) * alpha[0] + i * alpha[1]) / 7);
++                } else {
++                    for (unsigned i = 1; i <= 4; ++i)
++                        alpha[i + 1] = static_cast<uint8_t>(((5 - i) * alpha[0] + i * alpha[1]) / 5);
++                    alpha[6] = 0;
++                    alpha[7] = 255;
++                }
++                for (unsigned i = 0; i < 6; ++i)
++                    alphaIndices |= uint64_t(block[2 + i]) << (8 * i);
++            }
++
++            const uint32_t px0 = bx * 4u;
++            const bool fullCols = (px0 + 4u <= rectEndX);
++            uint8_t* blockDst = rowDstBase + size_t(px0 - rectX) * 4u;
++
++            if (fullRows && fullCols) {
++                for (unsigned ry = 0; ry < 4u; ++ry) {
++                    uint8_t* outRow = blockDst + size_t(ry) * dstPitch;
++                    for (unsigned rx = 0; rx < 4u; ++rx) {
++                        const unsigned p = ry * 4u + rx;
++                        const uint8_t* col = palette[(indices >> (p * 2u)) & 3u];
++                        uint8_t px[4] = { col[0], col[1], col[2], col[3] };
++                        if (mode == 3)
++                            px[3] = static_cast<uint8_t>(((block[p / 2u] >> ((p & 1u) * 4u)) & 15u) * 17u);
++                        else if (mode == 5)
++                            px[3] = alpha[(alphaIndices >> (p * 3u)) & 7u];
++                        std::memcpy(outRow + rx * 4u, px, 4);
++                    }
++                }
++            } else {
++                const uint32_t colCount = fullCols ? 4u : (rectEndX - px0);
++                for (uint32_t ry = 0; ry < rowCount; ++ry) {
++                    uint8_t* outRow = blockDst + size_t(ry) * dstPitch;
++                    for (uint32_t rx = 0; rx < colCount; ++rx) {
++                        const unsigned p = ry * 4u + rx;
++                        const uint8_t* col = palette[(indices >> (p * 2u)) & 3u];
++                        uint8_t px[4] = { col[0], col[1], col[2], col[3] };
++                        if (mode == 3)
++                            px[3] = static_cast<uint8_t>(((block[p / 2u] >> ((p & 1u) * 4u)) & 15u) * 17u);
++                        else if (mode == 5)
++                            px[3] = alpha[(alphaIndices >> (p * 3u)) & 7u];
++                        std::memcpy(outRow + rx * 4u, px, 4);
++                    }
++                }
++            }
+         }
+     }
++}
++
++// Decode DXT1, DXT3 or DXT5 into byte-ordered RGBA8, including partial edge blocks.
++inline std::vector<uint8_t> decodeDXT(unsigned mode, uint32_t width, uint32_t height,
++                                     const uint8_t* source, size_t sourceBytes) {
++    if (mode != 1 && mode != 3 && mode != 5)
++        throw std::invalid_argument("Unsupported DXT mode");
++    uint64_t blocksWide = (uint64_t(width) + 3) / 4, blocksHigh = (uint64_t(height) + 3) / 4;
++    uint32_t blockBytes = mode == 1 ? 8 : 16;
++    if (!width || !height || blocksWide * blocksHigh * blockBytes > sourceBytes || uint64_t(width) * height > 0x1fffffff)
++        throw std::invalid_argument("Invalid DXT dimensions or truncated blocks");
++    std::vector<uint8_t> rgba(size_t(width) * height * 4);
++    decodeDXTRegionInto(mode, width, height, source, sourceBytes, 0, 0, width, height, rgba.data(), width * 4);
+     return rgba;
+ }
+diff --git a/gfx/d3d9/generate_device_bridge.py b/gfx/d3d9/generate_device_bridge.py
+index d432f95..00b10bb 100644
+--- a/gfx/d3d9/generate_device_bridge.py
++++ b/gfx/d3d9/generate_device_bridge.py
+@@ -16,7 +16,7 @@ output = ["// Generated by ports/dxvk_android/generate_device_bridge.py.\n"]
+ for slot, (result, name, ordinary, parameters) in enumerate(methods):
+     name = name or ordinary
+     result = result or "HRESULT"
+-    if slot in (0, 1, 2, 9, 13, 16, 23, 25):
++    if slot in (0, 1, 2, 9, 13, 16, 23, 25, 36):
+         continue
+     parameters = re.sub(r"\s+", " ", parameters).strip()
+     parameters = parameters.removeprefix("THIS_").strip() if parameters != "THIS" else ""
+@@ -57,4 +57,4 @@ for slot, (result, name, ordinary, parameters) in enumerate(methods):
+         output.append(f"return {invocation};}}")
+     output.append("\n")
+ pathlib.Path(sys.argv[2]).write_text("".join(output))
+-print("Emitted", len(methods)-8, "device ABI methods")
++print("Emitted", len(methods)-9, "device ABI methods")
+diff --git a/jit/src/cache.rs b/jit/src/cache.rs
+index 3447c8b..75c3e01 100644
+--- a/jit/src/cache.rs
++++ b/jit/src/cache.rs
+@@ -6,9 +6,10 @@ use crate::cpu::AcJitFn;
+ use crate::helpers::HELPER_COUNT;
+ use crate::lower::{patch_relocs, CompiledCode};
+ use std::fs::{self, File, OpenOptions};
+-use std::io::{Read, Seek, SeekFrom, Write};
++use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
+ use std::path::PathBuf;
+-use std::sync::Mutex;
++use std::sync::{mpsc, Mutex};
++use std::thread;
+ 
+ const CACHE_MAGIC: &[u8; 8] = b"ACJIT005";
+ const CACHE_VERSION: u32 = 5;
+@@ -18,7 +19,21 @@ pub const FLAG_EH_BODY: u32 = 1;
+ 
+ pub struct DiskCache {
+     path: PathBuf,
+-    writer: Mutex<Option<File>>,
++    tx: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
++    handle: Mutex<Option<thread::JoinHandle<()>>>,
++}
++
++impl Drop for DiskCache {
++    fn drop(&mut self) {
++        if let Ok(mut guard) = self.tx.lock() {
++            *guard = None;
++        }
++        if let Ok(mut guard) = self.handle.lock() {
++            if let Some(h) = guard.take() {
++                let _ = h.join();
++            }
++        }
++    }
+ }
+ 
+ impl DiskCache {
+@@ -150,22 +165,44 @@ impl DiskCache {
+             valid_len
+         );
+ 
++        let (tx, handle) = if let Some(file) = writer {
++            let (tx, rx) = mpsc::channel::<Vec<u8>>();
++            match thread::Builder::new()
++                .name("ac-jit-cache".into())
++                .spawn(move || {
++                    let mut bw = BufWriter::with_capacity(64 * 1024, file);
++                    while let Ok(buf) = rx.recv() {
++                        if bw.write_all(&buf).is_err() {
++                            break;
++                        }
++                        while let Ok(more) = rx.try_recv() {
++                            if bw.write_all(&more).is_err() {
++                                return;
++                            }
++                        }
++                        if bw.flush().is_err() {
++                            break;
++                        }
++                    }
++                }) {
++                Ok(h) => (Some(tx), Some(h)),
++                Err(_) => (None, None),
++            }
++        } else {
++            (None, None)
++        };
++
+         (
+             Some(Self {
+                 path,
+-                writer: Mutex::new(writer),
++                tx: Mutex::new(tx),
++                handle: Mutex::new(handle),
+             }),
+             loaded,
+         )
+     }
+ 
+     pub fn append(&self, va: u32, flags: u32, unpatched: &CompiledCode) {
+-        let Ok(mut guard) = self.writer.lock() else {
+-            return;
+-        };
+-        let Some(ref mut f) = *guard else {
+-            return;
+-        };
+         let mut buf = Vec::with_capacity(20 + unpatched.relocs.len() * 8 + unpatched.bytes.len());
+         buf.extend_from_slice(&RECORD_MAGIC.to_le_bytes());
+         buf.extend_from_slice(&va.to_le_bytes());
+@@ -178,8 +215,13 @@ impl DiskCache {
+             buf.extend_from_slice(&0u16.to_le_bytes());
+         }
+         buf.extend_from_slice(&unpatched.bytes);
+-        if f.write_all(&buf).is_err() {
+-            *guard = None;
++        let Ok(mut guard) = self.tx.lock() else {
++            return;
++        };
++        if let Some(ref sender) = *guard {
++            if sender.send(buf).is_err() {
++                *guard = None;
++            }
+         }
+     }
+ 
+diff --git a/jit/src/lib.rs b/jit/src/lib.rs
+index 70a2e2d..70a808a 100644
+--- a/jit/src/lib.rs
++++ b/jit/src/lib.rs
+@@ -18,6 +18,7 @@ use crate::arena::{CodeTable, WxArena};
+ use crate::cache::{DiskCache, FLAG_EH_BODY};
+ use crate::cpu::{AcJitFn, RecompCpu};
+ use crate::decoder::MappedPe32;
++use crate::lower::JitScratch;
+ use core::ffi::{c_char, CStr};
+ use std::collections::HashSet;
+ use std::sync::atomic::{AtomicU64, Ordering};
+@@ -38,7 +39,7 @@ struct JitEngine {
+     main_table: CodeTable,
+     eh_body_table: CodeTable,
+     arena: WxArena,
+-    compile_lock: Mutex<()>,
++    compile_scratch: Mutex<JitScratch>,
+     cache: RwLock<Option<DiskCache>>,
+     compiled_count: AtomicU64,
+     cached_count: AtomicU64,
+@@ -52,7 +53,7 @@ impl JitEngine {
+             main_table: CodeTable::new(),
+             eh_body_table: CodeTable::new(),
+             arena: WxArena::new(),
+-            compile_lock: Mutex::new(()),
++            compile_scratch: Mutex::new(JitScratch::new()),
+             cache: RwLock::new(None),
+             compiled_count: AtomicU64::new(0),
+             cached_count: AtomicU64::new(0),
+@@ -78,7 +79,7 @@ impl JitEngine {
+             return Some(f);
+         }
+ 
+-        let _guard = self.compile_lock.lock().unwrap();
++        let mut scratch = self.compile_scratch.lock().unwrap();
+         if let Some(f) = table.get(target) {
+             return Some(f);
+         }
+@@ -96,7 +97,7 @@ impl JitEngine {
+         };
+         drop(eh_set);
+ 
+-        let compiled = match lower::compile_function(&decoded) {
++        let compiled = match lower::compile_function_with_scratch(&decoded, &mut scratch) {
+             Ok(c) => c,
+             Err(e) => {
+                 eprintln!("ac_jit compile_err target=0x{target:08x} err={e}");
+diff --git a/jit/src/lower.rs b/jit/src/lower.rs
+index 7df9565..cb3db8e 100644
+--- a/jit/src/lower.rs
++++ b/jit/src/lower.rs
+@@ -64,6 +64,18 @@ fn host_isa() -> &'static dyn cranelift_codegen::isa::TargetIsa {
+             let _ = isa_builder.enable("has_sse42");
+             let _ = isa_builder.enable("has_popcnt");
+         }
++        #[cfg(all(target_arch = "aarch64", target_os = "android"))]
++        {
++            const HWCAP_ATOMICS: libc::c_ulong = 1 << 8;
++            const HWCAP_ASIMDDP: libc::c_ulong = 1 << 20;
++            let hwcap = unsafe { libc::getauxval(libc::AT_HWCAP) };
++            if (hwcap & HWCAP_ATOMICS) != 0 {
++                let _ = isa_builder.enable("has_lse");
++            }
++            if (hwcap & HWCAP_ASIMDDP) != 0 {
++                let _ = isa_builder.enable("has_dotprod");
++            }
++        }
+         let flags = settings::Flags::new(fb);
+         isa_builder
+             .finish(flags)
+@@ -2638,24 +2650,48 @@ pub fn aarch64_android_isa() -> &'static dyn cranelift_codegen::isa::TargetIsa {
+     .as_ref()
+ }
+ 
+-/// Compile a decoded x86-32 CFG into position-independent relocatable machine code for `isa`.
+-pub fn compile_function_for_isa(
++/// Reusable Cranelift compilation buffers to avoid per-function heap allocations.
++pub struct JitScratch {
++    ctx: Context,
++    fb_ctx: Option<FunctionBuilderContext>,
++}
++
++impl JitScratch {
++    pub fn new() -> Self {
++        Self {
++            ctx: Context::new(),
++            fb_ctx: Some(FunctionBuilderContext::new()),
++        }
++    }
++}
++
++impl Default for JitScratch {
++    fn default() -> Self {
++        Self::new()
++    }
++}
++
++/// Compile a decoded x86-32 CFG into position-independent relocatable machine code for `isa`,
++/// reusing Cranelift IR/regalloc scratch buffers across calls.
++pub fn compile_function_for_isa_with_scratch(
+     decoded: &DecodedFunction,
+     isa: &dyn cranelift_codegen::isa::TargetIsa,
++    scratch: &mut JitScratch,
+ ) -> Result<CompiledCode, String> {
+     let mut usage = compute_function_usage(decoded);
+     let (live_flags, entry_live_in, entry_kills_arith) = compute_live_flags(decoded);
+     usage.entry_reads_flags = entry_live_in != 0;
+     usage.entry_kills_arith = entry_kills_arith;
+ 
+-    let mut ctx = Context::new();
++    let ctx = &mut scratch.ctx;
++    ctx.clear();
+     ctx.func.name = UserFuncName::user(0, decoded.entry);
+     ctx.func.signature = Signature::new(CallConv::triple_default(isa.triple()));
+     ctx.func.signature.params.push(AbiParam::new(types::I64)); // cpu
+     ctx.func.signature.params.push(AbiParam::new(types::I64)); // mem_base
+     ctx.func.signature.returns.push(AbiParam::new(types::I32)); // next_va
+ 
+-    let mut fb_ctx = FunctionBuilderContext::new();
++    let mut fb_ctx = scratch.fb_ctx.take().unwrap_or_else(FunctionBuilderContext::new);
+     {
+         let mut b = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
+         let entry_blk = b.create_block();
+@@ -2788,6 +2824,7 @@ pub fn compile_function_for_isa(
+         drop(lower);
+         b.finalize(isa.frontend_config());
+     }
++    scratch.fb_ctx = Some(fb_ctx);
+ 
+     let (bytes, raw_relocs) = {
+         let compiled = ctx
+@@ -2825,6 +2862,24 @@ pub fn compile_function_for_isa(
+     Ok(CompiledCode { bytes, relocs })
+ }
+ 
++/// Compile a decoded x86-32 CFG into position-independent relocatable machine code for `isa`.
++pub fn compile_function_for_isa(
++    decoded: &DecodedFunction,
++    isa: &dyn cranelift_codegen::isa::TargetIsa,
++) -> Result<CompiledCode, String> {
++    let mut scratch = JitScratch::new();
++    compile_function_for_isa_with_scratch(decoded, isa, &mut scratch)
++}
++
++/// Compile a decoded x86-32 CFG into position-independent relocatable host machine code,
++/// reusing Cranelift scratch buffers.
++pub fn compile_function_with_scratch(
++    decoded: &DecodedFunction,
++    scratch: &mut JitScratch,
++) -> Result<CompiledCode, String> {
++    compile_function_for_isa_with_scratch(decoded, host_isa(), scratch)
++}
++
+ /// Compile a decoded x86-32 CFG into position-independent relocatable host machine code.
+ pub fn compile_function(decoded: &DecodedFunction) -> Result<CompiledCode, String> {
+     compile_function_for_isa(decoded, host_isa())
